@@ -1,0 +1,159 @@
+// usage: node test-core.js EXAMPLE.hwt ...
+// If ../official/Lab-widgets.hwt exists, our element builder is also compared with Huawei's own output.
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+const HW = require('./core.js');
+
+let n = 0;
+const ok = (name) => console.log('ok', ++n, name);
+const load = (file) => HW.openHwt(new Uint8Array(fs.readFileSync(file)));
+const field = (buf, f) => HW.fields(buf).filter((x) => x.f === f);
+const bytes = (a) => Buffer.from(a);
+const nameToIndex = (data) => Number(bytes(data).toString()) - 1;
+
+// Turn a parsed element back into the description makeLayer takes.
+function specOf(el, layer) {
+  const body = HW.fields(layer).find((x) => x.w === 2 && x.f >= 3).data;
+  const written = field(body, el.ambientPath[el.ambientPath.length - 1]).length > 0;
+  const spec = { kind: el.kind, x: el.x, y: el.y, w: el.w, h: el.h, ambient: written ? el.ambient : undefined, source: el.source, color: el.color,
+    font: el.font, align: el.align, image: el.image, digits: el.digits };
+  if (el.kind === 'number') spec.defaults = field(body, 2).map((x) => nameToIndex(x.data));
+  return spec;
+}
+function nodeAt(buf, p) {
+  for (const [f, nth] of p) buf = field(buf, f)[nth].data;
+  return buf;
+}
+
+async function checkOfficial(file) {
+  const face = await load(file);
+  const els = HW.readElements(face.layout, face.images);
+  let layers = 0;
+  for (const el of els.filter((e) => e.kind !== 'widget')) {
+    const original = nodeAt(face.layout, el.path);
+    const index = field(original, 1)[0].val;
+    assert.deepStrictEqual(bytes(HW.makeLayer(index, specOf(el, original))), bytes(original), `${el.name} ${el.id}`);
+    layers++;
+  }
+  ok(`${path.basename(file)}: ${layers} layers rebuilt byte for byte like Theme Studio`);
+  for (const w of els.filter((e) => e.kind === 'widget')) {
+    const original = nodeAt(face.layout, w.path);
+    const children = els.filter((e) => e.parent === w.id);
+    const made = HW.makeContainer(field(original, 1)[0].val, {
+      rect: w, layers: children.map((c) => specOf(c, nodeAt(face.layout, c.path))),
+      preview: nameToIndex(field(original, 7)[0].data), tapApp: field(original, 8)[0].val,
+    });
+    assert.deepStrictEqual(bytes(made), bytes(original));
+    ok(`${path.basename(file)}: widget rebuilt byte for byte`);
+  }
+}
+
+async function checkFile(file) {
+  console.log('--', path.basename(file));
+  const face = await load(file);
+  assert.deepStrictEqual(bytes(HW.buildBin(face)), bytes(face.originalBin)); ok('binary rebuild is byte-identical');
+  const same = await HW.openHwt(await HW.saveHwt(face, face.title));
+  const els = HW.readElements(face.layout, face.images);
+  if (!els.some((e) => e.ambient > 0)) assert.deepStrictEqual(same.entries, face.entries);
+  assert.deepStrictEqual(bytes(same.originalBin), bytes(face.originalBin)); ok('save without edits changes nothing');
+
+  assert(els.length && !els.some((e) => e.kind === 'other')); ok(`${els.length} elements understood`);
+  for (const el of els) {
+    for (const [key, p] of Object.entries(el.paths)) {
+      assert.deepStrictEqual(bytes(HW.patch(face.layout, p, el[key])), bytes(face.layout), `${el.id}.${key}`);
+      const moved = HW.readElements(HW.patch(face.layout, p, 151), face.images);
+      for (const other of moved) {
+        const before = els.find((e) => e.id === other.id);
+        for (const k of ['x', 'y']) assert.strictEqual(other[k], other.id === el.id && k === key ? 151 : before[k]);
+      }
+    }
+  }
+  ok('every position patch changes only its own value');
+
+  for (const im of face.images) {
+    const again = HW.fromRGBA(im.fmt, im.w, im.h, HW.toRGBA(im), false);
+    if (im.fmt === HW.RGB565) assert.deepStrictEqual(again.raw, im.raw);
+    else assert.deepStrictEqual(HW.toRGBA(again), HW.toRGBA(im));
+  }
+  ok('pixel conversion round-trips');
+
+  // add one of everything, then take it all out again
+  let layout = face.layout;
+  const images = [...face.images];
+  const pic = images.push({ fmt: HW.ARGB8888, w: 10, h: 20, raw: new Uint8Array(800).fill(255) }) - 1;
+  const specs = [
+    [2, { kind: 'text', x: 1, y: 2, w: 60, h: 30, color: [1, 2, 3, 255], font: 149, align: 1, source: 231, ambient: 0 }],
+    [1, { kind: 'image', x: 3, y: 4, image: pic, ambient: 1 }],
+    [1, { kind: 'digit', x: 5, y: 6, digits: Array(10).fill(pic), source: 62, ambient: 1 }],
+    [1, { kind: 'bar', x: 7, y: 8, w: 10, h: 20, image: pic, source: 163 }],
+  ];
+  const added = [];
+  for (const [label, spec] of specs) { const r = HW.addLayer(layout, label, spec); layout = r.layout; added.push([r.id, spec]); }
+  const w = HW.addWidget(layout, { rect: { x: 0, y: 0, w: 50, h: 40 }, preview: pic, tapApp: 11,
+    layers: [{ kind: 'number', x: 9, y: 10, digits: Array(10).fill(pic), defaults: [pic, pic], align: 1, source: 2 }] });
+  layout = w.layout;
+  let now = HW.readElements(layout, images);
+  assert.strictEqual(now.length, els.length + 6);
+  for (const [id, spec] of added) {
+    const el = now.find((e) => e.id === id);
+    assert(el && el.kind === spec.kind && el.x === spec.x && el.y === spec.y && el.ambient === (spec.ambient ?? 0), id);
+  }
+  assert(now.some((e) => e.parent === w.id && e.kind === 'number' && e.source === 2)); ok('added elements read back');
+
+  const saved = await HW.openHwt(await HW.saveHwt({ ...face, layout, images }, face.title));
+  const xml = bytes(saved.entries.find((e) => e.name === 'description.xml').data).toString();
+  assert(/<version>\s*(2\.[2-9]|[3-9])/.test(xml), xml); ok('a face with AOD is saved as version 2.2 or later');
+
+  // repointing a digit element's pictures
+  const digit = now.find((e) => e.kind === 'digit');
+  const repointed = HW.readElements(HW.setPictures(layout, digit.bodyPath, digit.digits.map(() => pic)), images);
+  const again = repointed.find((e) => e.id === digit.id);
+  assert(again.digits.every((i) => i === pic) && again.x === digit.x && again.source === digit.source); ok('digit pictures can be swapped');
+
+  // remove the additions, newest first
+  for (const id of [w.id, ...added.map(([i]) => i).reverse()]) {
+    layout = HW.removeAt(layout, HW.readElements(layout, images).find((e) => e.id === id).path);
+  }
+  const key = (e) => [e.kind, e.x, e.y, e.w, e.h, e.source, e.ambient].join();
+  assert.deepStrictEqual(HW.readElements(layout, images).map(key), els.map(key)); ok('removing them restores the original elements');
+  const small = HW.compact(images, layout, face);
+  assert.strictEqual(small[pic].w, 1); assert(face.images.every((im, i) => small[i] === im)); ok('unused pictures shrink, used ones stay');
+
+  // removing an element renumbers the ones that stay
+  for (const target of els.filter((e) => e.kind !== 'widget')) {
+    const cut = HW.removeAt(face.layout, target.path);
+    for (const group of field(cut, 1)) {
+      for (const container of [group, ...field(group.data, 8)]) {
+        const list = field(container.data, container === group ? 5 : 6).map((l) => field(l.data, 1)[0].val);
+        assert.deepStrictEqual(list, list.map((_, i) => i), target.id);
+      }
+    }
+    assert.strictEqual(HW.readElements(cut, face.images).filter((e) => e.kind !== 'widget').length, els.filter((e) => e.kind !== 'widget').length - 1);
+  }
+  ok('removing any single element keeps numbering in order');
+
+  // layout length in the header, title and hashes after an edit
+  const target = els.find((e) => e.kind === 'text') ?? els[0];
+  const x = target.x < 128 ? 150 : 3;
+  const back = await HW.openHwt(await HW.saveHwt({ ...face, layout: HW.patch(face.layout, target.paths.x, x) }, 'A & <B>'));
+  assert.strictEqual(bytes(back.originalBin).readUInt16LE(2), back.layout.length);
+  assert.strictEqual(back.title, 'A & <B>');
+  const hashes = bytes(back.entries.find((e) => e.name === 'hashCode').data).toString();
+  for (const name of ['com.huawei.watchface', 'description.xml']) {
+    assert(hashes.includes(await HW.sha256(back.entries.find((e) => e.name === name).data)), name);
+  }
+  ok('edited file reopens, header length, title and hashes match');
+}
+
+(async () => {
+  for (const file of process.argv.slice(2)) await checkFile(file);
+  for (const name of ['Woof.hwt', 'Lab.hwt', 'Lab-widgets.hwt']) {
+    const file = path.join(__dirname, '..', 'official', name);
+    if (fs.existsSync(file)) await checkOfficial(file);
+  }
+  const blank = await HW.newFace('Blank');
+  assert.deepStrictEqual(HW.readElements(blank.layout, blank.images).map((e) => e.name), ['Background']);
+  assert.strictEqual(blank.title, 'Blank'); ok('a new blank face opens');
+  console.log('all', n, 'checks passed');
+})().catch((e) => { console.error(e); process.exit(1); });

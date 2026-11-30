@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Band Face Editor</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <strong>Band Face Editor</strong>
+  <button id="open">Open .hwt</button>
+  <button id="new" title="Start from a black face">New</button>
+  <input id="title" placeholder="Face name" maxlength="40" disabled>
+  <span class="spacer"></span>
+  <span class="modes"><button id="modeNormal" class="on" disabled>Normal</button><button id="modeAod" disabled title="Always-on display">AOD</button></span>
+  <span class="spacer"></span>
+  <button id="undo" title="Undo (Ctrl+Z)" disabled>↶</button>
+  <button id="redo" title="Redo (Ctrl+Shift+Z)" disabled>↷</button>
+  <button id="zoomOut" title="Zoom out">−</button>
+  <button id="zoomFit" title="Fit to window (Shift+1)">100%</button>
+  <button id="zoomIn" title="Zoom in">+</button>
+  <button id="export" class="primary" title="Download the new face (Ctrl+S)" disabled>Export .hwt</button>
+</header>
+<main>
+  <aside id="layers"></aside>
+  <section id="stage">
+    <canvas id="canvas"></canvas>
+    <div id="empty">
+      <p><b>Drop a .hwt file here</b></p>
+      <p>It becomes your starting template.</p>
+      <button id="openBig" class="primary">Choose file</button>
+      <button id="newBig">Start from a blank face</button>
+    </div>
+    <div id="toast" hidden></div>
+    <div id="help">Drag to move · Del removes · Shift-click for more · Arrows nudge (Shift = 10) · Scroll to pan · Ctrl+scroll to zoom · Space+drag to pan · Hold Ctrl while dragging to stop snapping</div>
+  </section>
+  <aside id="inspector"></aside>
+</main>
+<input id="file" type="file" accept=".hwt,.zip" hidden>
+<script src="core.js"></script>
+<script src="editor.js"></script>
+</body>
+</html>

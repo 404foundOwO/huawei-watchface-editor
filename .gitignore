@@ -1,0 +1,10 @@
+# Huawei's files (exports, definition files): copy them from your own Theme Studio install
+official/
+# other people's watchfaces and anything made from them
+*.hwt
+zuggi2023/
+green-test/
+tests/
+# scratch
+make_green_test.py
+__pycache__/
