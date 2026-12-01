@@ -17,6 +17,9 @@ input:focus, select:focus, button:focus-visible { outline: 1px solid #0d99ff; }
 input[type=color] { width: 40px; padding: 2px; }
 input[type=checkbox] { height: auto; accent-color: #0d99ff; }
 #title { width: 180px; }
+/* in a crowded bar the buttons keep their labels; the name box gives way */
+header button { flex: none; }
+header #new { flex: none; width: 110px; }
 main { flex: 1; display: flex; min-height: 0; }
 aside { background: #2c2c2c; overflow-y: auto; flex: none; }
 #layers { width: 220px; border-right: 1px solid #444; padding: 8px 0; }
@@ -76,6 +79,8 @@ button.danger:hover:not(:disabled) { background: #7a2e2e; border-color: #ff5c5c;
 .gSide input[type=checkbox] + span { color: inherit; }
 /* touch screens have no hover, so the lock and eye buttons stay visible */
 @media (hover: none) { .layer button { opacity: .7; } .layer { height: 36px; } }
+/* a smallish window: drop the name so the buttons are not squeezed */
+@media (min-width: 761px) and (max-width: 1080px) { header strong { display: none; } }
 /* phones and narrow windows: one column, canvas first, the page scrolls */
 @media (max-width: 760px) {
   html, body { overflow: auto; }
@@ -86,7 +91,7 @@ button.danger:hover:not(:disabled) { background: #7a2e2e; border-color: #ff5c5c;
   button, input, select { height: 34px; }
   input[type=checkbox] { height: 18px; width: 18px; }
   #title { flex: 1 1 120px; width: auto; }
-  #new { max-width: 100%; }
+  header #new { flex: 1 1 140px; width: auto; max-width: 100%; }
   main { flex-direction: column; }
   #stage { order: -1; flex: none; height: 68vh; min-height: 360px; border-bottom: 1px solid #444; }
   #layers, #inspector { width: 100%; border: 0; border-bottom: 1px solid #444; overflow: visible; }

@@ -1,6 +1,7 @@
-# Band Face Editor
+# Huawei Watchface Editor
 
-A watchface editor for the Huawei Band 6-8 (and probably other 194×368 bands, screen code `HWHD07`).
+A watchface editor for Huawei bands and watches: Band 6–10, Watch Fit and Fit 2, Watch D, Watch GT 2, GT 2 Pro,
+GT 3/4 and Watch 3/4. So far only a Band 8 has been tried on real hardware: see [Devices](#devices).
 It runs in the browser from local files, with no server, no install and nothing uploaded.
 
 ## Use it
@@ -19,13 +20,13 @@ connect; the traffic is plain `http`):
 
 - Layers, drag with snapping, multi-select, undo and redo
 - Add and delete: text, digit pictures made from any font, numbers, progress bars, clock hands, arcs, images
-- AOD (always-on display) with a lit-pixel meter (Huawei's limit is 20 %)
+- AOD (always-on display) with a lit-pixel meter (Huawei’s limit is 20 % of pixels, 10 % on Watch Fit and Watch D)
 
 ## Status
-| Confirmed on a Band 8 | Built, not yet tried on a band |
+| Confirmed on a Band 8 | Built, not yet tried on any device |
 |---|---|
 | changed digit pictures | numbers made from pictures |
-| added text (band fonts) | weekday and month pictures |
+| added text (built-in fonts) | weekday and month pictures |
 | AOD | imported images, photo backgrounds |
 | a face made from nothing, with a progress bar | |
 
@@ -56,7 +57,7 @@ are refused.
 
 ## Tests
     node editor/test-core.js EXAMPLE.hwt
-    node editor/test-ui.mjs /tmp/bfe-test EXAMPLE.hwt     # needs Chromium
+    node editor/test-ui.mjs /tmp/hwe-test EXAMPLE.hwt     # needs Chromium
 
 ## Not in this repository
 Huawei's files and other people's watchfaces are left out. For `dump.py`, copy
