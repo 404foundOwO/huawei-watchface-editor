@@ -1,6 +1,6 @@
 # Band Face Editor
 
-A watchface editor for the Huawei Band 8 (and probably other 194×368 bands, screen code `HWHD07`).
+A watchface editor for the Huawei Band 6-8 (and probably other 194×368 bands, screen code `HWHD07`).
 It runs in the browser from local files, with no server, no install and nothing uploaded.
 
 ## Use it

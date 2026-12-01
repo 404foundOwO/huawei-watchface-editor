@@ -4,7 +4,42 @@
   'use strict';
   const VERSION = 2, MARKER = 0x23456789;
   const RGB565 = 0xF565, ARGB8888 = 0x8888;
-  const SCREEN_W = 194, SCREEN_H = 368;
+
+  // Screens, by the code in description.xml. Sizes and version numbers follow Huawei's distribution table
+  // and Theme Studio; "xml" screens use a different format; "untested" ones have no example here.
+  const SCREENS = {
+    HWHD01: { w: 390, h: 390, round: true, name: 'Watch GT 2 (42 mm)', version: '3.5.1', thumb: [250, 250], cover: [960, 960], icon: [390, 390], fonts: 'gt390', font: 54 },
+    HWHD02: { w: 454, h: 454, round: true, name: 'Watch GT 2 (46 mm), GT 2 Pro', version: '2.5.1', thumb: [250, 250], cover: [960, 960], icon: [390, 390], fonts: 'gt454', font: 149 },
+    HWHD06: { w: 280, h: 456, name: 'Watch Fit, Watch D', version: '2.1.1', thumb: [157, 255], cover: [589, 960], icon: [239, 390], fonts: 'fit', font: 149, aod: { limit: 10, minor: 7 } },
+    HWHD07: { w: 194, h: 368, name: 'Band 6–10, Watch Fit mini', version: '2.1.1', thumb: [126, 238], rgb565: true, cover: [506, 960], icon: [206, 390], fonts: 'band', font: 149, aod: { limit: 20, minor: 2 } },
+    HWHD11: { w: 336, h: 480, name: 'Watch Fit 2', version: '2.1.1', thumb: [188, 269], cover: [672, 960], icon: [273, 390], fonts: 'fit2', font: 129, aod: { limit: 20 } },
+    HWHD09: { w: 466, h: 466, round: true, name: 'Watch GT 3/4, Watch 3/4', xml: true, aod: { limit: 20 } },
+    HWHD10: { w: 320, h: 360, name: 'Kids watch', xml: true },
+    HWHD12: { w: 240, h: 240, name: 'Kids watch (small)', xml: true },
+    HWHD13: { w: 408, h: 480, name: 'Watch Fit 3–5', untested: true, aod: { limit: 20 } },
+    HWHD14: { w: 286, h: 482, name: 'Band 11', untested: true, aod: { limit: 20 } },
+  };
+  // Text fonts built into the devices: code -> [pixel size, family]
+  const FONTS = {};
+  const fontList = (family, pairs) => pairs.forEach(([code, size]) => { FONTS[code] = [size, family]; });
+  const run = (first, sizes) => sizes.map((size, i) => [first + i, size]);
+  fontList('HYQiHei', [...run(33, [18, 20, 22, 24, 26, 32, 36, 42]), ...run(127, [20, 23, 26, 28, 30, 38, 48])]);
+  fontList('Roboto Condensed', [...run(41, [18, 20, 22, 24, 26, 32, 36, 42]), ...run(134, [20, 23, 26, 28, 30, 38, 48])]);
+  fontList('Roboto', [[50, 22], [49, 24], [51, 26], [52, 22], ...run(53, [22, 24, 26, 22]), ...run(146, [20, 22, 23, 26]), [169, 30], [150, 34], [151, 60], [152, 82], [143, 32], [144, 22], [145, 38]]);
+  fontList('Expansiva', [[141, 28], [142, 16]]);
+  fontList('Orbitron', [...run(153, [13, 15, 18, 22]), [168, 34]]);
+  fontList('Days One', [...run(157, [30, 34, 68])]);
+  fontList('Oswald', [...run(160, [20, 26, 30])]);
+  fontList('Russo One', [[163, 22], [164, 30]]);
+  fontList('Janus', [...run(165, [18, 24, 34])]);
+  fontList('HW Italic', [[57, 22]]);
+  const FONT_SETS = {
+    band: [127, 132, 134, 135, 146, 148, 149, 163, 164, 169],
+    gt390: run(33, Array(25).fill(0)).map(([c]) => c),
+    gt454: [134, 135, 136, 137, 138, 139, 140, 146, 147, 148, 149, 169, 150, 151, 152, 142, 143, 144, 145, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168],
+    fit: [127, 129, 131, 133, 134, 135, 136, 138, 140, 142, 145, 146, 148, 149, 169, 151],
+    fit2: [127, 129, 131, 139, 142, 145],
+  };
   const MAX_BYTES = 30e6;
   const enc = new TextEncoder(), dec = new TextDecoder();
 
@@ -222,16 +257,18 @@
 
   // ---------- layout (protobuf) ----------
   function readVarint(u8, i) {
-    let v = 0, mul = 1, c;
+    let v = 0, mul = 1, c, big = 0n, shift = 0n;
     do {
-      check(i < u8.length && mul < 2 ** 70, 'damaged layout');
-      c = u8[i++]; v += (c & 127) * mul; mul *= 128;
+      check(i < u8.length && shift < 70n, 'damaged layout');
+      c = u8[i++]; v += (c & 127) * mul; mul *= 128; big |= BigInt(c & 127) << shift; shift += 7n;
     } while (c & 128);
-    return [v, i];
+    return [big >> 63n ? Number(BigInt.asIntN(64, big)) : v, i];
   }
   function writeVarint(v) {
     const out = [];
-    do { let c = v % 128; v = Math.floor(v / 128); out.push(v ? c | 128 : c); } while (v);
+    if (v < 0) { // two's complement, ten bytes
+      for (let big = BigInt.asUintN(64, BigInt(v)), k = 0; k < 10; k++, big >>= 7n) out.push(Number(big & 127n) | (k < 9 ? 128 : 0));
+    } else do { const c = v % 128; v = Math.floor(v / 128); out.push(v ? c | 128 : c); } while (v);
     return Uint8Array.from(out);
   }
   function fields(u8) {
@@ -242,7 +279,11 @@
       [key, i] = readVarint(u8, i);
       const f = Math.floor(key / 8), w = key % 8;
       if (w === 0) [val, i] = readVarint(u8, i);
-      else {
+      else if (w === 5 || w === 1) { // fixed-size numbers (kept as they are)
+        len = w === 5 ? 4 : 8;
+        check(i + len <= u8.length, 'damaged layout');
+        i += len;
+      } else {
         check(w === 2, 'unknown layout field type');
         [len, i] = readVarint(u8, i);
         check(i + len <= u8.length, 'damaged layout');
@@ -284,19 +325,20 @@
     0: 'Steps', 1: 'Calories', 2: 'Heart rate', 9: 'Battery', 12: 'Hour', 13: 'Minute', 17: 'Date', 26: 'Stress',
     50: 'AM/PM', 51: 'Month', 52: 'Weekday', 59: 'Hour tens', 60: 'Hour ones', 61: 'Minute tens', 62: 'Minute ones',
     63: 'Second tens', 64: 'Second ones', 70: 'Date tens', 71: 'Date ones',
-    153: 'Minute progress', 157: 'Heart rate progress', 161: 'Steps progress', 163: 'Battery progress',
+    118: 'Date progress', 150: 'Hour hand (12 h)', 151: 'Hour hand (24 h)', 153: 'Minute progress', 154: 'Second progress', 155: 'Date progress', 156: 'Weekday progress',
+    157: 'Heart rate progress', 158: 'Calories progress', 161: 'Steps progress', 163: 'Battery progress',
     231: 'Weekday name', 232: 'Month name', 233: 'AM/PM',
   };
   const valueName = (v) => VALUES[v] || 'value ' + v;
   // layer content: field number -> draw type, and the field holding "show on normal screen / AOD"
-  const DRAW = { text: 0, image: 1, digit: 2, number: 3, bar: 6 };
-  const BODY = { text: 3, image: 4, digit: 5, number: 6, bar: 9 };
+  const DRAW = { text: 0, image: 1, digit: 2, number: 3, hand: 5, bar: 6, arc: 7 };
+  const BODY = { text: 3, image: 4, digit: 5, number: 6, hand: 8, bar: 9, arc: 10 };
   const AMBIENT_FIELD = { 3: 7, 4: 5, 5: 6, 6: 13, 7: 4, 8: 9, 9: 6, 10: 12, 11: 9, 12: 13, 13: 13 };
   const TAP_APP = { 0: 10, 2: 11, 9: 17 }; // app opened when a widget is tapped, as seen in real faces
   const imageIndex = (name) => parseInt(name, 10) - 1; // layout name "001" = first picture
   const imageName = (index) => String(index + 1).padStart(3, '0');
 
-  function readElements(layout, images) {
+  function readElements(layout, images, screen = SCREENS.HWHD07) {
     const els = [];
     const rectPaths = (base, size) => ({ x: [...base, 1], y: [...base, 2], ...(size ? { w: [...base, 3], h: [...base, 4] } : {}) });
     const readRect = (buf, size) => ({ x: num(buf, 1), y: num(buf, 2), ...(size ? { w: num(buf, 3), h: num(buf, 4) } : {}) });
@@ -322,7 +364,7 @@
       } else if (f === BODY.image && sub(body, 2)) {
         const image = imageIndex(str(body, 1));
         el = { kind: 'image', image, ...at(2), ...sizeOf(image) };
-        el.name = el.w === SCREEN_W && el.h === SCREEN_H ? 'Background' : 'Picture ' + str(body, 1);
+        el.name = el.w === screen.w && el.h === screen.h ? 'Background' : 'Picture ' + str(body, 1);
       } else if (f === BODY.digit && sub(body, 2)) {
         const digits = names();
         el = { kind: 'digit', digits, image: digits[0], ...source(3), ...at(2), ...sizeOf(digits[0]) };
@@ -337,6 +379,24 @@
         const image = imageIndex(str(body, 1));
         el = { kind: 'bar', image, ...source(3), ...readRect(sub(body, 2), true), paths: rectPaths([...base, [2, 0]]) };
         el.name = valueName(el.source) + ' bar';
+      } else if (f === BODY.hand && sub(body, 2)) {
+        const image = imageIndex(str(body, 1)), pivot = sub(body, 3);
+        el = {
+          kind: 'hand', image, ...source(6), ...readRect(sub(body, 2), true), paths: rectPaths([...base, [2, 0]]),
+          pivot: pivot ? readRect(pivot) : { x: 0, y: 0 }, pivotPaths: rectPaths([...base, [3, 0]]),
+          from: num(body, 4), fromPath: [...base, 4], to: num(body, 5), toPath: [...base, 5],
+        };
+        el.name = el.source >= 150 && el.source <= 154 ? valueName(el.source).replace('progress', 'hand') : valueName(el.source) + ' hand';
+      } else if (f === BODY.arc && sub(body, 2)) {
+        const image = imageIndex(str(body, 1)), rect = readRect(sub(body, 2), true), centre = sub(body, 3) ? readRect(sub(body, 3)) : { x: 0, y: 0 };
+        el = {
+          kind: 'arc', image, ...source(8), ...rect, paths: rectPaths([...base, [2, 0]]),
+          centre, radius: num(body, 4), radiusPath: [...base, 4], lineWidth: num(body, 5), lineWidthPath: [...base, 5],
+          from: num(body, 6), fromPath: [...base, 6], to: num(body, 7), toPath: [...base, 7],
+          // the centre is stored in screen coordinates, so it has to travel with the picture
+          linked: sub(body, 3) ? [{ paths: rectPaths([...base, [3, 0]]), dx: centre.x - rect.x, dy: centre.y - rect.y }] : [],
+        };
+        el.name = valueName(el.source).replace(' progress', '') + ' arc';
       } else {
         el = { kind: 'other', name: 'Other element (kept as it is)', x: 0, y: 0, w: 0, h: 0, paths: null };
       }
@@ -346,6 +406,12 @@
     all(layout, 1).forEach((group, gi) => {
       const g = group.data;
       all(g, 5).forEach((e, li) => readLayer(e.data, [[1, gi], [5, li]], `g${gi}.l${li}`, undefined));
+      // faces with selectable styles keep layers in "options": show the selected one, leave the rest alone
+      const options = all(g, 7);
+      if (options.length) {
+        const wanted = num(g, 3), oi = Math.max(0, options.findIndex((o) => num(o.data, 1) === wanted));
+        all(options[oi].data, 2).forEach((e, li) => readLayer(e.data, [[1, gi], [7, oi], [2, li]], `g${gi}.o${oi}.l${li}`, undefined));
+      }
       all(g, 8).forEach((c, ci) => {
         const box = sub(c.data, 5);
         if (!box) return;
@@ -381,6 +447,8 @@
       digit: () => message(s.digits.map((i) => imageRef(1, i)), blob(2, point(s)), int(3, s.source), ambient(6)),
       number: () => message(s.digits.map((i) => imageRef(1, i)), s.defaults.map((i) => imageRef(2, i)), blob(3, point(s)), int(4, s.align), int(5, s.source), blob(6, new Uint8Array()), ambient(13)),
       bar: () => message(imageRef(1, s.image), blob(2, rectangle(s)), int(3, s.source), ambient(6)),
+      hand: () => message(imageRef(1, s.image), blob(2, rectangle(s)), blob(3, point(s.pivot)), int(4, s.from), int(5, s.to), int(6, s.source), ambient(9)),
+      arc: () => message(imageRef(1, s.image), blob(2, rectangle(s)), blob(3, point(s.centre)), int(4, s.radius), int(5, s.lineWidth), int(6, s.from), int(7, s.to), int(8, s.source), ambient(12)),
     }[s.kind]();
     return message(int(1, index), int(2, DRAW[s.kind]), blob(BODY[s.kind], body));
   }
@@ -412,6 +480,13 @@
   }
   const addLayer = (layout, label, spec) => addToGroup(layout, label, 5, (i) => makeLayer(i, spec));
   const addWidget = (layout, widget) => addToGroup(layout, 3, 8, (i) => makeContainer(i, widget));
+
+  // Move an element's top left corner (and anything stored relative to the screen that belongs to it).
+  function moveTo(layout, el, x, y) {
+    layout = patch(patch(layout, el.paths.x, x), el.paths.y, y);
+    for (const l of el.linked || []) layout = patch(patch(layout, l.paths.x, x + l.dx), l.paths.y, y + l.dy);
+    return layout;
+  }
 
   // Remove one element; empty widgets and groups go with it, and the remaining ones are renumbered.
   function removeAt(buf, path) {
@@ -486,16 +561,25 @@
     let bin = get('com.huawei.watchface');
     const xml = get('description.xml');
     check(bin && xml, 'this zip is not a Huawei watchface (.hwt)');
+    const text = dec.decode(xml);
+    const code = /<screen>\s*([^<\s]+)\s*<\/screen>/.exec(text)?.[1] ?? '';
     let inner = null;
     if (bin[0] === 0x50 && bin[1] === 0x4B) {
       inner = await readZip(bin);
+      check(!inner.some((e) => e.name.endsWith('watch_face_config.xml')),
+        `this face uses the XML format of the larger watches (${SCREENS[code]?.name || code || 'unknown screen'}), which is not supported yet`);
       bin = inner.find((e) => e.name === 'watchface.bin')?.data;
       check(bin, 'watchface.bin is missing');
     }
-    const text = dec.decode(xml);
-    check(/<screen>\s*HWHD07\s*<\/screen>/.test(text), 'this face is not for a 194×368 band screen (HWHD07)');
     const title = xmlUnescape(/<title>([\s\S]*?)<\/title>/.exec(text)?.[1] ?? '');
-    return { entries, inner, title, originalBin: bin, ...parseBin(bin) };
+    const parsed = parseBin(bin);
+    let screen = SCREENS[code];
+    if (!screen) { // a screen we do not know: take its size from the biggest picture on the background
+      const used = readElements(parsed.layout, parsed.images).filter((e) => e.kind === 'image').sort((a, b) => b.w * b.h - a.w * a.h)[0];
+      check(used, `unknown screen type "${code}"`);
+      screen = { w: used.w, h: used.h, name: code || 'Unknown screen', untested: true };
+    }
+    return { entries, inner, title, originalBin: bin, screen: { code, ...screen }, ...parsed };
   }
 
   // face = result of openHwt (possibly edited); previews = {name: bytes} to replace.
@@ -513,10 +597,11 @@
         .replace(/<(title|title-cn)>[\s\S]*?<\/\1>/g, (_, tag) => `<${tag}>${xmlEscape(title)}</${tag}>`);
       changed.set('description.xml', enc.encode(xml));
     }
-    if (readElements(face.layout, face.images).some((e) => e.ambient > 0)) {
-      // Theme Studio marks faces with an always-on screen as version 2.2 or later
+    const needs = face.screen.aod?.minor;
+    if (needs && readElements(face.layout, face.images, face.screen).some((e) => e.ambient > 0)) {
+      // Theme Studio gives faces with an always-on screen a higher version number on some devices
       const xml = dec.decode(changed.get('description.xml') ?? files.get('description.xml'));
-      const raised = xml.replace(/<version>\s*(\d+)\.(\d+)\.(\d+)\s*<\/version>/, (all_, a, b, c) => (+a < 2 || (+a === 2 && +b < 2) ? `<version>2.2.${c}</version>` : all_));
+      const raised = xml.replace(/<version>\s*(\d+)\.(\d+)\.(\d+)\s*<\/version>/, (all_, a, b, c) => (+a < 2 || (+a === 2 && +b < needs) ? `<version>2.${needs}.${c}</version>` : all_));
       if (raised !== xml) changed.set('description.xml', enc.encode(raised));
     }
     for (const [name, data] of Object.entries(previews)) changed.set(name, data);
@@ -530,19 +615,26 @@
   }
 
   // A black face with nothing on it, as a starting point without any template.
-  async function newFace(title = 'My face') {
-    const black = (w, h) => ({ fmt: RGB565, w, h, raw: new Uint8Array(paddedSize(RGB565, w, h)) });
+  async function newFace(title = 'My face', code = 'HWHD07') {
+    const screen = SCREENS[code];
+    check(screen && !screen.xml && !screen.untested, 'new faces cannot be made for this screen yet');
+    const fmt = screen.rgb565 ? RGB565 : ARGB8888;
+    const black = (w, h) => {
+      const raw = new Uint8Array(paddedSize(fmt, w, h));
+      if (fmt === ARGB8888) for (let i = 3; i < raw.length; i += 4) raw[i] = 255;
+      return { fmt, w, h, raw };
+    };
     const base = message(blob(2, enc.encode(title)), blob(3, enc.encode(title)));
     const { layout } = addLayer(base, 0, { kind: 'image', image: 1, x: 0, y: 0 });
-    const bin = buildBin({ layout, preamble: Uint8Array.of(85, 85, 85, 85, 1, 0, 0, 1), images: [black(126, 238), black(SCREEN_W, SCREEN_H)] });
+    const bin = buildBin({ layout, preamble: Uint8Array.of(85, 85, 85, 85, 1, 0, 0, 1), images: [black(...screen.thumb), black(screen.w, screen.h)] });
     const t = xmlEscape(title);
-    const xml = enc.encode(`<?xml version="1.0" encoding="UTF-8"?>\n<HwTheme>\n  <title>${t}</title>\n  <title-cn>${t}</title-cn>\n  <author>me</author>\n  <designer>me</designer>\n  <screen>HWHD07</screen>\n  <version>2.1.1</version>\n  <font>Default</font>\n</HwTheme>\n`);
+    const xml = enc.encode(`<?xml version="1.0" encoding="UTF-8"?>\n<HwTheme>\n  <title>${t}</title>\n  <title-cn>${t}</title-cn>\n  <author>me</author>\n  <designer>me</designer>\n  <screen>${code}</screen>\n  <version>${screen.version}</version>\n  <font>Default</font>\n</HwTheme>\n`);
     const hashes = enc.encode(`${await sha256(xml)},${await sha256(bin)}`);
     return openHwt(await writeZip([{ name: 'description.xml', data: xml }, { name: 'com.huawei.watchface', data: bin }, { name: 'hashCode', data: hashes }]));
   }
 
   const HW = {
-    RGB565, ARGB8888, SCREEN_W, SCREEN_H,
+    RGB565, ARGB8888, SCREENS, FONTS, FONT_SETS, moveTo,
     VALUES, readZip, writeZip, parseBin, buildBin, toRGBA, fromRGBA, patch, fields, readElements, openHwt, saveHwt, sha256,
     newFace, makeLayer, makeContainer, addLayer, addWidget, removeAt, setPictures, references, compact, blankImage,
   };

@@ -66,7 +66,7 @@ try {
   // every picture an element shows must exist and match
   await js(`window.sane = () => els.every((e) => {
     if (e.kind === 'digit' || e.kind === 'number') { const s = e.digits.map((i) => doc.images[i]); return s.every((m) => m && m.w > 1 && m.w === s[0].w && m.h === s[0].h); }
-    if (e.kind === 'bar' || e.kind === 'image') { const m = doc.images[e.image]; return !!m && m.w > 1; }
+    if (['bar', 'image', 'hand', 'arc'].includes(e.kind)) { const m = doc.images[e.image]; return !!m && m.w > 1; }
     return true; })`);
   const menu = (label) => js(`(async()=>{ const flat = ADD.flatMap((g) => g[1]); await addElement(flat.find((i) => i[0] === ${JSON.stringify(label)})[1]); })()`);
   const labels = await js(`ADD.flatMap((g) => g[1]).filter((i) => !i[1].file).map((i) => i[0])`);
@@ -129,6 +129,23 @@ try {
   fs.writeFileSync(`${S}/v2-blank.hwt`, Buffer.from(blank, 'base64'));
   await setFile(`document.querySelector('#file')`, `${S}/v2-aod.hwt`);
   expect(await js('els.some((e)=>e.ambient===1) && sane()'), 'exported AOD face reopens in the editor');
+  // every screen: a blank face with one of everything draws, exports and reopens
+  const screens = await js(`Object.entries(HW.SCREENS).filter(([, v]) => !v.xml && !v.untested).map(([k]) => k)`);
+  for (const code of screens) {
+    await js(`(async()=>{ dirty = false; await startBlank('${code}'); })()`); await sleep(300);
+    expect(await js(`SW === HW.SCREENS['${code}'].w && els.length === 1 && els[0].name === 'Background'`), `${code}: blank face has the right size`);
+    for (const label of ['Time (hours and minutes)', 'Date number', 'Weekday name', 'Clock hands (hour, minute, second)', 'Battery arc', 'Steps arc', 'Minute bar', 'Heart rate']) await menu(label);
+    expect(await js(`sane() && els.every((e) => e.kind === 'widget' || (e.x >= 0 && e.y >= 0 && e.x + e.w <= SW && e.y + e.h <= SH))`), `${code}: everything added stays on screen`);
+    await js(`(()=>{ const a = els.find((e) => e.kind === 'arc'); selection.clear(); selection.add(a.id); refresh(); })()`);
+    await key('ArrowRight', 'ArrowRight', 8, 39);
+    expect(await js(`(()=>{ const a = els.find((e) => e.kind === 'arc'); return a.centre.x === a.x + a.w / 2 && a.x > (SW - a.w) / 2; })()`), `${code}: an arc keeps its centre when moved`);
+    await key('z', 'KeyZ', 2, 90);
+    if (await js('Boolean(screen.aod)')) { await js(`setMode(true); copyTimeToAod()`); await menu('Clock hands (hour, minute, second)'); expect(await js('sane() && litShare() > 0'), `${code}: AOD draws`); await js('setMode(false)'); }
+    else expect(await js(`document.querySelector('#modeAod').disabled && els.every((e) => e.kind === 'widget' || e.ambientPath)`), `${code}: no AOD offered`);
+    await js('selection.clear(); refresh()'); await shot(`screen-${code}`);
+    expect(await js(`(async()=>{ const u = await buildFile(); const o = await HW.openHwt(u); const t = await createImageBitmap(new Blob([o.entries.find((e)=>e.name==='preview/cover.jpg').data]));
+      return o.screen.code === '${code}' && HW.readElements(o.layout, o.images, o.screen).length === els.length && o.images[0].w === HW.SCREENS['${code}'].thumb[0] && t.width === HW.SCREENS['${code}'].cover[0]; })()`), `${code}: exports and reopens with matching previews`);
+  }
   expect(problems.length === 0, 'no console errors ' + problems.join(' | '));
 } catch (e) { console.error(e); process.exitCode = 1; }
 finally { chrome.kill(); }

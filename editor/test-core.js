@@ -17,7 +17,7 @@ function specOf(el, layer) {
   const body = HW.fields(layer).find((x) => x.w === 2 && x.f >= 3).data;
   const written = field(body, el.ambientPath[el.ambientPath.length - 1]).length > 0;
   const spec = { kind: el.kind, x: el.x, y: el.y, w: el.w, h: el.h, ambient: written ? el.ambient : undefined, source: el.source, color: el.color,
-    font: el.font, align: el.align, image: el.image, digits: el.digits };
+    font: el.font, align: el.align, image: el.image, digits: el.digits, pivot: el.pivot, centre: el.centre, radius: el.radius, lineWidth: el.lineWidth, from: el.from, to: el.to };
   if (el.kind === 'number') spec.defaults = field(body, 2).map((x) => nameToIndex(x.data));
   return spec;
 }
@@ -28,7 +28,8 @@ function nodeAt(buf, p) {
 
 async function checkOfficial(file) {
   const face = await load(file);
-  const els = HW.readElements(face.layout, face.images);
+  const els = HW.readElements(face.layout, face.images, face.screen);
+  assert(!els.some((e) => e.kind === 'other'), `${path.basename(file)} has elements the editor does not understand`);
   let layers = 0;
   for (const el of els.filter((e) => e.kind !== 'widget')) {
     const original = nodeAt(face.layout, el.path);
@@ -54,7 +55,7 @@ async function checkFile(file) {
   const face = await load(file);
   assert.deepStrictEqual(bytes(HW.buildBin(face)), bytes(face.originalBin)); ok('binary rebuild is byte-identical');
   const same = await HW.openHwt(await HW.saveHwt(face, face.title));
-  const els = HW.readElements(face.layout, face.images);
+  const els = HW.readElements(face.layout, face.images, face.screen);
   if (!els.some((e) => e.ambient > 0)) assert.deepStrictEqual(same.entries, face.entries);
   assert.deepStrictEqual(bytes(same.originalBin), bytes(face.originalBin)); ok('save without edits changes nothing');
 
@@ -103,7 +104,10 @@ async function checkFile(file) {
 
   const saved = await HW.openHwt(await HW.saveHwt({ ...face, layout, images }, face.title));
   const xml = bytes(saved.entries.find((e) => e.name === 'description.xml').data).toString();
-  assert(/<version>\s*(2\.[2-9]|[3-9])/.test(xml), xml); ok('a face with AOD is saved as version 2.2 or later');
+  const minor = face.screen.aod?.minor;
+  if (minor) assert(new RegExp(`<version>\\s*(2\\.[${minor}-9]|[3-9])`).test(xml), xml);
+  else assert.strictEqual(xml, bytes(face.entries.find((e) => e.name === 'description.xml').data).toString());
+  ok('the version number follows the screen’s rule for AOD faces');
 
   // repointing a digit element's pictures
   const digit = now.find((e) => e.kind === 'digit');
@@ -148,9 +152,12 @@ async function checkFile(file) {
 
 (async () => {
   for (const file of process.argv.slice(2)) await checkFile(file);
-  for (const name of ['Woof.hwt', 'Lab.hwt', 'Lab-widgets.hwt']) {
+  const devices = path.join(__dirname, '..', 'official', 'devices');
+  const perScreen = fs.existsSync(devices) ? fs.readdirSync(devices).filter((f) => f.endsWith('.hwt')).map((f) => path.join('devices', f)) : [];
+  for (const name of ['Woof.hwt', 'Lab.hwt', 'Lab-widgets.hwt', ...perScreen]) {
     const file = path.join(__dirname, '..', 'official', name);
-    if (fs.existsSync(file)) await checkOfficial(file);
+    if (!fs.existsSync(file)) continue;
+    try { await checkOfficial(file); } catch (e) { if (/XML format/.test(e.message)) console.log('--', name, 'uses the XML format (not supported)'); else throw e; }
   }
   const blank = await HW.newFace('Blank');
   assert.deepStrictEqual(HW.readElements(blank.layout, blank.images).map((e) => e.name), ['Background']);

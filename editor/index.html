@@ -10,7 +10,7 @@
 <header>
   <strong>Band Face Editor</strong>
   <button id="open">Open .hwt</button>
-  <button id="new" title="Start from a black face">New</button>
+  <select id="new" title="Start from a black face"><option value="">New…</option></select>
   <input id="title" placeholder="Face name" maxlength="40" disabled>
   <span class="spacer"></span>
   <span class="modes"><button id="modeNormal" class="on" disabled>Normal</button><button id="modeAod" disabled title="Always-on display">AOD</button></span>
@@ -30,7 +30,7 @@
       <p><b>Drop a .hwt file here</b></p>
       <p>It becomes your starting template.</p>
       <button id="openBig" class="primary">Choose file</button>
-      <button id="newBig">Start from a blank face</button>
+      <select id="newBig"><option value="">Or start from a blank face…</option></select>
     </div>
     <div id="toast" hidden></div>
     <div id="help">Drag to move · Del removes · Shift-click for more · Arrows nudge (Shift = 10) · Scroll to pan · Ctrl+scroll to zoom · Space+drag to pan · Hold Ctrl while dragging to stop snapping</div>

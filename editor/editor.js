@@ -1,19 +1,15 @@
 'use strict';
-const { SCREEN_W: SW, SCREEN_H: SH } = HW;
+let screen = HW.SCREENS.HWHD07, SW = screen.w, SH = screen.h; // the open face's screen
 const $ = (s) => document.querySelector(s);
 const canvas = $('#canvas'), ctx = canvas.getContext('2d');
 const GENERIC = ['sans-serif', 'serif', 'monospace', 'cursive', 'system-ui'];
 
-// Text fonts Theme Studio offers for this band: code -> [pixel size, family]. The band has them built in.
-const BAND_FONTS = {
-  127: [20, 'HYQiHei'], 132: [38, 'HYQiHei'], 134: [20, 'Roboto Condensed'], 135: [23, 'Roboto Condensed'],
-  146: [20, 'Roboto'], 148: [23, 'Roboto'], 149: [26, 'Roboto'], 169: [30, 'Roboto'], 163: [22, 'Russo One'], 164: [30, 'Russo One'],
-};
 // Values Huawei's band specification allows on the always-on screen.
 const AOD_VALUES = [4, 9, 12, 13, 17, 50, 51, 52, 53, 54, 59, 60, 61, 62, 70, 71, 73, 92, 93, 94, 150, 151, 153, 155, 156, 163, 231, 232, 233];
-const AOD_LIMIT = 20; // percent of pixels that may be lit on the always-on screen
+const aodLimit = () => screen.aod?.limit ?? 20; // percent of pixels that may be lit on the always-on screen
 const WEEK = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+const read = (layout, images) => HW.readElements(layout, images, screen);
 const FAMILY_NAMES = { time: 'Time digits', date: 'Date digits', week: 'Weekday pictures', month: 'Month pictures', ampm: 'AM/PM pictures', n0: 'Steps number', n2: 'Heart rate number', n9: 'Battery number' };
 
 let face = null;          // the opened file (never edited)
@@ -43,15 +39,17 @@ const sameBytes = (a, b) => a.length === b.length && a.every((v, i) => v === b[i
 function setDoc(next, record = true) {
   if (record) { undoStack.push(doc); if (undoStack.length > 100) undoStack.shift(); redoStack = []; dirty = true; }
   doc = next;
-  els = HW.readElements(doc.layout, doc.images);
+  els = read(doc.layout, doc.images);
   refresh();
 }
 function undo() { if (!undoStack.length) return; redoStack.push(doc); dirty = true; setDoc(undoStack.pop(), false); }
 function redo() { if (!redoStack.length) return; undoStack.push(doc); dirty = true; setDoc(redoStack.pop(), false); }
 
 function load(opened) {
-  const found = HW.readElements(opened.layout, opened.images);
+  const found = HW.readElements(opened.layout, opened.images, opened.screen);
   face = opened;
+  screen = face.screen; SW = screen.w; SH = screen.h;
+  offscreen.width = scratch.width = SW; offscreen.height = scratch.height = SH;
   doc = { layout: face.layout, images: face.images, title: face.title };
   els = found;
   aod = false;
@@ -68,10 +66,10 @@ async function open(file) {
     load(await HW.openHwt(new Uint8Array(await file.arrayBuffer())));
   } catch (e) { toast('Could not open that file: ' + e.message, true); }
 }
-async function startBlank() {
+async function startBlank(code = 'HWHD07') {
   if (!discardOk()) return;
-  load(await HW.newFace('My face'));
-  toast('Blank face ready. Use “Add element” on the left.');
+  load(await HW.newFace('My face', code));
+  toast('Blank face ready. Use “Add element” on the left.' + (code === 'HWHD07' ? '' : ' Not tested on this device yet.'));
 }
 
 // ---------- geometry ----------
@@ -87,7 +85,7 @@ function movers(list) {
   const anchors = items.filter((e) => e.kind !== 'widget');
   return { items, anchors: anchors.length ? anchors : items };
 }
-const setPos = (layout, el, x, y) => HW.patch(HW.patch(layout, el.paths.x, x), el.paths.y, y);
+const setPos = (layout, el, x, y) => HW.moveTo(layout, el, x, y);
 
 function moved(layout, group, dx, dy) {
   if (!group.items.length) return layout;
@@ -178,13 +176,23 @@ function pictureNumber(source) {
   if (source === 51) return monthIndex();
   return 0;
 }
-function barRatio(source) {
-  const r = { 163: preview.battery / 100, 161: preview.steps / 10000, 157: preview.heart / 200, 153: Number(timeDigits().slice(2)) / 60 }[source];
+// how far along a bar, arc or hand is, from the preview values (0 to 1)
+function ratio(source) {
+  const t = timeDigits(), hour = Number(t.slice(0, 2)), minute = Number(t.slice(2, 4)), second = 36;
+  const r = {
+    163: preview.battery / 100, 161: preview.steps / 10000, 157: preview.heart / 200, 158: preview.calories / 800,
+    150: ((hour % 12) + minute / 60) / 12, 151: (hour + minute / 60) / 24, 153: minute / 60, 154: second / 60,
+    118: preview.day / 31, 155: preview.day / 31, 156: (weekIndex() + 1) / 7,
+  }[source];
   return Number.isFinite(r) ? clamp(r, 0, 1) : 1;
 }
+const radians = (degrees) => ((degrees - 90) * Math.PI) / 180; // 0 degrees is twelve o'clock
 
-// Draw the face at 194×368 units; the caller sets the scale.
+// Draw the face in screen units; the caller sets the scale.
 function drawFace(g, skip, ambient) {
+  g.clearRect(0, 0, SW, SH);
+  g.save();
+  if (screen.round) { g.beginPath(); g.arc(SW / 2, SH / 2, Math.min(SW, SH) / 2, 0, 2 * Math.PI); g.clip(); }
   g.fillStyle = '#000';
   g.fillRect(0, 0, SW, SH);
   for (const el of els) {
@@ -192,8 +200,27 @@ function drawFace(g, skip, ambient) {
     if (el.kind === 'image') {
       if (doc.images[el.image]) g.drawImage(picture(doc.images[el.image]), el.x, el.y);
     } else if (el.kind === 'bar') {
-      const im = doc.images[el.image], w = im ? Math.round(Math.min(el.w, im.w) * barRatio(el.source)) : 0;
+      const im = doc.images[el.image], w = im ? Math.round(Math.min(el.w, im.w) * ratio(el.source)) : 0;
       if (w > 0) g.drawImage(picture(im), 0, 0, w, im.h, el.x, el.y, w, im.h);
+    } else if (el.kind === 'hand') {
+      const im = doc.images[el.image];
+      if (!im) continue;
+      g.save();
+      g.translate(el.x + el.w / 2, el.y + el.h / 2);
+      g.rotate(((el.from + (el.to - el.from) * ratio(el.source)) * Math.PI) / 180);
+      g.drawImage(picture(im), -el.pivot.x, -el.pivot.y);
+      g.restore();
+    } else if (el.kind === 'arc') {
+      const im = doc.images[el.image], end = el.from + (el.to - el.from) * ratio(el.source);
+      if (!im || end === el.from) continue;
+      const outer = el.radius + el.lineWidth / 2, inner = Math.max(0, el.radius - el.lineWidth / 2), back = el.to < el.from;
+      g.save();
+      g.beginPath();
+      g.arc(el.centre.x, el.centre.y, outer, radians(el.from), radians(end), back);
+      g.arc(el.centre.x, el.centre.y, inner, radians(end), radians(el.from), !back);
+      g.closePath(); g.clip();
+      g.drawImage(picture(im), el.x, el.y);
+      g.restore();
     } else if (el.kind === 'digit') {
       const im = doc.images[el.digits[pictureNumber(el.source)] ?? el.digits[0]];
       if (im) g.drawImage(picture(im), el.x, el.y);
@@ -208,7 +235,7 @@ function drawFace(g, skip, ambient) {
       }
     } else if (el.kind === 'text') {
       const [r, gr, b, a] = el.color || [255, 255, 255, 255];
-      const [size, family] = BAND_FONTS[el.font] || [Math.round(el.h * 0.8), 'Roboto'];
+      const [size, family] = HW.FONTS[el.font] || [Math.round(el.h * 0.8), 'Roboto'];
       g.save();
       g.beginPath(); g.rect(el.x, el.y, el.w, el.h); g.clip();
       g.fillStyle = `rgba(${r},${gr},${b},${a / 255})`;
@@ -218,6 +245,7 @@ function drawFace(g, skip, ambient) {
       g.restore();
     }
   }
+  g.restore();
 }
 
 const scratch = document.createElement('canvas');
@@ -228,11 +256,12 @@ function litShare() {
   const px = g.getImageData(0, 0, SW, SH).data;
   let lit = 0;
   for (let i = 0; i < px.length; i += 4) if (px[i] | px[i + 1] | px[i + 2]) lit++;
-  return (lit * 100) / (SW * SH);
+  return (lit * 100) / (screen.round ? Math.PI * (Math.min(SW, SH) / 2) ** 2 : SW * SH);
 }
 const hasAod = () => els.some((e) => e.kind !== 'widget' && e.ambient >= 1);
 
 // ---------- pictures made from fonts ----------
+const scale = () => Math.max(1, Math.sqrt((SW / 194) * (SH / 368))); // new elements grow with the screen
 const familyOf = (e) => {
   const s = e.source;
   if (e.kind === 'number') return 'n' + s;
@@ -245,9 +274,10 @@ function styleFor(family) {
   const key = `${aod ? 'aod' : 'normal'}:${family}`;
   if (!styles.has(key)) {
     const existing = shown().find((e) => (e.kind === 'digit' || e.kind === 'number') && familyOf(e) === family);
-    const sizes = { time: [45, 80], date: [18, 28], week: [64, 26], month: [64, 26], ampm: [40, 26] };
+    const base = { time: [45, 80], date: [18, 28], week: [64, 26], month: [64, 26], ampm: [40, 26] };
+    const sizes = Object.fromEntries(Object.entries(base).map(([k, v]) => [k, v.map((n) => Math.round(n * scale()))]));
     const im = existing && doc.images[existing.digits[0]];
-    const [w, h] = im ? [im.w, im.h] : sizes[family] || [20, 32];
+    const [w, h] = im ? [im.w, im.h] : sizes[family] || [Math.round(20 * scale()), Math.round(32 * scale())];
     styles.set(key, { font: 'sans-serif', weight: '700', color: aod ? '#a0a0a0' : '#ffffff', transparent: true, bg: '#000000', w, h });
   }
   return styles.get(key);
@@ -293,7 +323,7 @@ function store(images, layout, fresh) {
 }
 
 function keepOnScreen(layout, images) {
-  for (const el of HW.readElements(layout, images)) {
+  for (const el of read(layout, images)) {
     if (el.kind !== 'digit' && el.kind !== 'number') continue;
     const x = clamp(el.x, 0, SW - el.w), y = clamp(el.y, 0, SH - el.h);
     if (x !== el.x || y !== el.y) layout = setPos(layout, el, x, y);
@@ -333,6 +363,10 @@ const ADD = [
     ['Time (hours and minutes)', { set: 'time' }], ['Date number', { set: 'date' }], ['Weekday', { set: 'week' }], ['Month', { set: 'month' }],
     ['Battery number', { number: 9 }], ['Steps number', { number: 0 }], ['Heart rate number', { number: 2 }],
   ]],
+  ['Analog and rings', [
+    ['Clock hands (hour, minute, second)', { hands: [150, 153, 154] }], ['Battery arc', { arc: 163 }], ['Steps arc', { arc: 161 }],
+    ['Heart rate arc', { arc: 157 }], ['Minute arc', { arc: 153, group: 1 }],
+  ]],
   ['Bars and pictures', [
     ['Battery bar', { bar: 163 }], ['Steps bar', { bar: 161 }], ['Minute bar', { bar: 153, group: 1 }], ['Picture from a file…', { file: true }],
   ]],
@@ -347,7 +381,8 @@ const allowedInAod = (item) => !item.set || item.set !== 'ampm';
 function aodAllows(item) {
   if (!aod || item.file) return true;
   if (item.set) return allowedInAod(item);
-  return AOD_VALUES.includes(item.text ?? item.number ?? item.bar);
+  if (item.hands) return true;
+  return AOD_VALUES.includes(item.text ?? item.number ?? item.bar ?? item.arc);
 }
 const rgba = (hex, a = 255) => [...[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)), a];
 // the free height nearest to "near" for a new element of this width and height
@@ -358,6 +393,24 @@ function spot(x, w, ht, near) {
   return clamp(near, 0, SH - ht);
 }
 
+// a clock hand pointing up, turning around a point near its lower end
+function handImage(length, width, color) {
+  const w = width + 2, h = Math.round(length * 1.15);
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = color;
+  g.beginPath(); g.roundRect(1, 0, width, h, width / 2); g.fill();
+  return { image: HW.fromRGBA(HW.ARGB8888, w, h, g.getImageData(0, 0, w, h).data), pivot: { x: Math.round(w / 2), y: length } };
+}
+function ringImage(d, lineWidth, color) {
+  const c = document.createElement('canvas');
+  c.width = c.height = d;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.strokeStyle = color; g.lineWidth = lineWidth;
+  g.beginPath(); g.arc(d / 2, d / 2, (d - lineWidth) / 2, 0, 2 * Math.PI); g.stroke();
+  return HW.fromRGBA(HW.ARGB8888, d, d, g.getImageData(0, 0, d, d).data);
+}
 function barImage(w, h, color) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
@@ -370,7 +423,7 @@ function barImage(w, h, color) {
 async function addElement(item) {
   try {
     if (item.file) return pickPicture();
-    const ambient = aod ? 1 : 0;
+    const ambient = screen.aod || aod ? (aod ? 1 : 0) : undefined; // screens without AOD leave it out
     const images = doc.images.slice();
     let layout = doc.layout;
     const ids = [];
@@ -383,8 +436,9 @@ async function addElement(item) {
       layout = r.layout; ids.push(r.id + '.l0');
     };
     if (item.text !== undefined) {
-      const rect = { x: 47, y: spot(47, 100, 36, 250), w: 100, h: 36 };
-      const spec = { kind: 'text', ...rect, color: rgba(aod ? '#a0a0a0' : '#ffffff'), font: 149, align: 1, source: item.text, ambient };
+      const wide = Math.round(100 * Math.max(1, scale() * 0.7)), left = Math.round((SW - wide) / 2);
+      const rect = { x: left, y: spot(left, wide, 36, Math.round(SH * 0.68)), w: wide, h: 36 };
+      const spec = { kind: 'text', ...rect, color: rgba(aod ? '#a0a0a0' : '#ffffff'), font: screen.font || 149, align: 1, source: item.text, ambient };
       if (item.group) addTo(item.group, spec); else addWidget(rect, spec, item.text);
     } else if (item.set) {
       const { group, parts } = SETS[item.set];
@@ -396,7 +450,8 @@ async function addElement(item) {
       const x0 = Math.round((SW - cols * style.w - (cols - 1) * 4) / 2);
       const total = rows * style.h + (rows - 1) * 12;
       const across = cols * style.w + (cols - 1) * 4;
-      const y0 = item.set === 'time' ? Math.round((SH - total) / 2) : spot(x0, across, total, { date: 290, week: 24, month: 330 }[item.set]);
+      const near = Math.round(SH * { date: 0.79, week: 0.07, month: 0.88, time: 0.5 }[item.set]);
+      const y0 = item.set === 'time' ? Math.round((SH - total) / 2) : spot(x0, across, total, near);
       for (const [source, count, col, row] of parts) {
         addTo(group, { kind: 'digit', source, digits: numbers.slice(0, count), ambient,
           x: clamp(x0 + col * (style.w + 4), 0, SW - style.w), y: clamp(y0 + row * (style.h + 12), 0, SH - style.h) });
@@ -406,7 +461,7 @@ async function addElement(item) {
       const made = await glyphs([...'0123456789', '-'], style);
       const numbers = store(images, layout, made);
       const places = { 0: 5, 2: 3, 9: 3 }[item.number];
-      const w = Math.min(SW, places * style.w), x = Math.round((SW - w) / 2), y = spot(x, w, style.h, 300);
+      const w = Math.min(SW, places * style.w), x = Math.round((SW - w) / 2), y = spot(Math.round((SW - Math.min(SW, places * style.w)) / 2), w, style.h, Math.round(SH * 0.8));
       const spec = { kind: 'number', source: item.number, digits: numbers.slice(0, 10), defaults: [numbers[10], numbers[10]], align: 1, x, y, ambient };
       // reference the digits before asking for another free slot
       layout = HW.addLayer(layout, 1, spec).layout;
@@ -414,15 +469,43 @@ async function addElement(item) {
       layout = doc.layout;
       const r = HW.addWidget(layout, { rect: { x, y, w, h: style.h }, layers: [spec], preview: previewImage, tapApp: { 0: 10, 2: 11, 9: 17 }[item.number] });
       layout = r.layout; ids.push(r.id + '.l0');
+    } else if (item.hands) {
+      const reach = Math.min(SW, SH) / 2;
+      for (const source of item.hands) {
+        const [part, thick, color] = { 150: [0.5, 0.07, '#ffffff'], 153: [0.76, 0.045, '#ffffff'], 154: [0.86, 0.018, '#ff7a1a'] }[source];
+        const made = handImage(Math.round(reach * part), Math.max(2, Math.round(reach * thick)), aod ? '#909090' : color);
+        if (aod && source === 154) continue; // no second hand on the always-on screen
+        const [image] = store(images, layout, [made.image]);
+        const side = 2 * Math.max(made.pivot.x, made.pivot.y);
+        addTo(1, { kind: 'hand', image, source, pivot: made.pivot, from: 0, to: 360, ambient,
+          x: Math.round((SW - side) / 2), y: Math.round((SH - side) / 2), w: side, h: side });
+      }
+    } else if (item.arc !== undefined) {
+      const rings = els.filter((e) => e.kind === 'arc' && inMode(e)).length;
+      const d = Math.max(40, Math.round(Math.min(SW, SH) * (0.94 - 0.14 * rings)) & ~1), lineWidth = Math.max(6, Math.round(Math.min(SW, SH) * 0.04));
+      const color = aod ? '#707070' : { 163: '#35d07f', 161: '#3aa0ff', 157: '#ff4d5e', 153: '#ffb020' }[item.arc];
+      const [image] = store(images, layout, [ringImage(d, lineWidth, color)]);
+      const x = Math.round((SW - d) / 2), y = Math.round((SH - d) / 2);
+      const spec = { kind: 'arc', image, source: item.arc, x, y, w: d, h: d, centre: { x: x + d / 2, y: y + d / 2 },
+        radius: Math.round((d - lineWidth) / 2), lineWidth, from: 0, to: 360, ambient };
+      if (item.group) addTo(item.group, spec);
+      else {
+        layout = HW.addLayer(layout, 1, spec).layout;
+        const [previewImage] = store(images, layout, [{ fmt: HW.ARGB8888, w: d, h: d, raw: new Uint8Array(d * d * 4) }]);
+        const r = HW.addWidget(doc.layout, { rect: { x, y, w: d, h: d }, layers: [spec], preview: previewImage, tapApp: { 161: 10, 157: 11, 163: 17 }[item.arc] });
+        layout = r.layout; ids.push(r.id + '.l0');
+      }
     } else if (item.bar !== undefined) {
-      const w = 120, h = 8, y = spot(37, w, h, 340);
+      // a round screen is narrow near its edge, so bars there are shorter and higher up
+      const w = Math.round(SW * (screen.round ? 0.42 : 0.62)), h = Math.round(8 * scale()), left = Math.round((SW - w) / 2);
+      const y = spot(left, w, h, Math.round(SH * (screen.round ? 0.83 : 0.92)));
       const [image] = store(images, layout, [barImage(w, h, aod ? '#606060' : '#35d07f')]);
-      const spec = { kind: 'bar', source: item.bar, image, x: 37, y, w, h, ambient };
+      const spec = { kind: 'bar', source: item.bar, image, x: left, y, w, h, ambient };
       if (item.group) addTo(item.group, spec);
       else {
         layout = HW.addLayer(layout, 1, spec).layout;
         const [previewImage] = store(images, layout, [{ fmt: HW.ARGB8888, w, h, raw: new Uint8Array(w * h * 4) }]);
-        const r = HW.addWidget(doc.layout, { rect: { x: 37, y, w, h }, layers: [spec], preview: previewImage, tapApp: { 161: 10, 163: 17 }[item.bar] });
+        const r = HW.addWidget(doc.layout, { rect: { x: left, y, w, h }, layers: [spec], preview: previewImage, tapApp: { 161: 10, 163: 17 }[item.bar] });
         layout = r.layout; ids.push(r.id + '.l0');
       }
     }
@@ -437,7 +520,7 @@ function pickPicture() {
   f.onchange = async () => {
     try {
       const bmp = await createImageBitmap(f.files[0]);
-      const s = Math.min(1, 150 / Math.max(bmp.width, bmp.height));
+      const s = Math.min(1, (Math.min(SW, SH) * 0.75) / Math.max(bmp.width, bmp.height));
       const w = Math.max(1, Math.round(bmp.width * s)), ht = Math.max(1, Math.round(bmp.height * s));
       const c = document.createElement('canvas');
       c.width = w; c.height = ht;
@@ -446,7 +529,7 @@ function pickPicture() {
       g.drawImage(bmp, 0, 0, w, ht);
       const images = doc.images.slice();
       const [image] = store(images, doc.layout, [HW.fromRGBA(HW.ARGB8888, w, ht, g.getImageData(0, 0, w, ht).data)]);
-      const r = HW.addLayer(doc.layout, 1, { kind: 'image', image, x: Math.round((SW - w) / 2), y: Math.round((SH - ht) / 2), ambient: aod ? 1 : 0 });
+      const r = HW.addLayer(doc.layout, 1, { kind: 'image', image, x: Math.round((SW - w) / 2), y: Math.round((SH - ht) / 2), ambient: screen.aod || aod ? (aod ? 1 : 0) : undefined });
       selection.clear(); selection.add(r.id);
       setDoc({ ...doc, images, layout: r.layout });
     } catch (e) { toast('Could not read that picture: ' + e.message, true); }
@@ -536,15 +619,25 @@ async function jpeg(w, ht, ambient) {
   const blob = await new Promise((done) => c.toBlob(done, 'image/jpeg', 0.92));
   return new Uint8Array(await blob.arrayBuffer());
 }
-// the band's own small preview is picture 1
-function thumbnail() {
+// the device's own small preview is picture 1; redraw it at the size and format it already has
+function thumbnail(old) {
   const c = document.createElement('canvas');
-  c.width = 126; c.height = 238;
+  c.width = old.w; c.height = old.h;
   const g = c.getContext('2d', { willReadFrequently: true });
   g.imageSmoothingQuality = 'high';
-  g.scale(126 / SW, 238 / SH);
-  drawFace(g);
-  return HW.fromRGBA(HW.RGB565, 126, 238, g.getImageData(0, 0, 126, 238).data, false);
+  const small = document.createElement('canvas');
+  small.width = SW; small.height = SH;
+  drawFace(small.getContext('2d'));
+  g.drawImage(small, 0, 0, old.w, old.h);
+  return HW.fromRGBA(old.fmt, old.w, old.h, g.getImageData(0, 0, old.w, old.h).data, false);
+}
+// size of a preview picture already in the file, or the usual one for this screen
+async function previewSize(name, usual) {
+  const entry = face.entries.find((e) => e.name === name);
+  if (entry) {
+    try { const bmp = await createImageBitmap(new Blob([entry.data])); return [bmp.width, bmp.height]; } catch { /* use the usual size */ }
+  }
+  return usual || [SW, SH];
 }
 
 async function buildFile() {
@@ -553,10 +646,13 @@ async function buildFile() {
   const previews = {};
   if (changed) {
     images = HW.compact(images, doc.layout, face);
-    if (images[0].w === 126 && images[0].h === 238) { images = images.slice(); images[0] = thumbnail(); }
-    previews['preview/cover.jpg'] = await jpeg(506, 960);
-    previews['preview/icon_small.jpg'] = await jpeg(206, 390);
-    if (hasAod()) previews['preview/aod.jpg'] = await jpeg(506, 960, true);
+    const old = images[0];
+    // only if picture 1 really is a miniature of the screen
+    if (old.w > 1 && Math.abs(old.w / old.h - SW / SH) < 0.05) { images = images.slice(); images[0] = thumbnail(old); }
+    const cover = await previewSize('preview/cover.jpg', screen.cover);
+    previews['preview/cover.jpg'] = await jpeg(...cover);
+    previews['preview/icon_small.jpg'] = await jpeg(...(await previewSize('preview/icon_small.jpg', screen.icon)));
+    if (hasAod()) previews['preview/aod.jpg'] = await jpeg(...cover, true);
   }
   return HW.saveHwt({ ...face, layout: doc.layout, images }, doc.title, previews);
 }
@@ -573,8 +669,8 @@ async function exportFile() {
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     dirty = false;
     const size = `Saved ${a.download} (${Math.round(data.length / 1024)} KB).`;
-    if (lit > AOD_LIMIT) toast(`${size} Warning: the AOD lights ${lit.toFixed(0)}% of the screen; Huawei's limit is ${AOD_LIMIT}%.`, true);
-    else toast(`${size} Open it with Gadgetbridge on your phone.`);
+    if (lit > aodLimit()) toast(`${size} Warning: the AOD lights ${lit.toFixed(0)}% of the screen; Huawei's limit is ${aodLimit()}%.`, true);
+    else toast(`${size} Open it with Gadgetbridge on your phone.${screen.code === 'HWHD07' ? '' : ' Not tested on this device yet.'}`);
   } catch (e) { toast('Export failed: ' + e.message, true); }
 }
 
@@ -609,9 +705,10 @@ function paint() {
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(offscreen, view.x, view.y, SW * z, SH * z);
   ctx.strokeStyle = aod ? '#b48cff' : '#555'; ctx.lineWidth = 1;
-  ctx.strokeRect(view.x - 0.5, view.y - 0.5, SW * z + 1, SH * z + 1);
+  if (screen.round) { ctx.beginPath(); ctx.arc(view.x + (SW * z) / 2, view.y + (SH * z) / 2, (Math.min(SW, SH) * z) / 2 + 0.5, 0, 2 * Math.PI); ctx.stroke(); }
+  else ctx.strokeRect(view.x - 0.5, view.y - 0.5, SW * z + 1, SH * z + 1);
   ctx.fillStyle = aod ? '#b48cff' : '#999'; ctx.font = '11px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-  ctx.fillText(aod ? 'Always-on display (AOD)' : `Band screen ${SW} × ${SH}`, view.x, view.y - 8);
+  ctx.fillText(aod ? 'Always-on display (AOD)' : `${screen.name} · ${SW} × ${SH}`, view.x, view.y - 8);
   if (z >= 8) {
     ctx.strokeStyle = '#ffffff18'; ctx.beginPath();
     for (let x = 1; x < SW; x++) { ctx.moveTo(view.x + x * z + 0.5, view.y); ctx.lineTo(view.x + x * z + 0.5, view.y + SH * z); }
@@ -678,8 +775,9 @@ function pointer(ev) {
 }
 function hit(p) {
   const inside = (e) => !hidden.has(e.id) && !locked.has(e.id) && p.x >= e.x && p.x < e.x + e.w && p.y >= e.y && p.y < e.y + e.h;
-  const list = shown().reverse();
-  return list.find((e) => e.kind !== 'widget' && inside(e)) || list.find(inside);
+  // the smallest element under the pointer wins (hands and arcs have very large boxes), then the one on top
+  const under = shown().reverse().filter(inside).sort((a, b) => a.w * a.h - b.w * b.h);
+  return under.find((e) => e.kind !== 'widget') || under[0];
 }
 function onHandle(p) {
   const list = selected();
@@ -737,18 +835,18 @@ canvas.addEventListener('pointermove', (ev) => {
     drag.active = true;
     if (!drag.group.items.length) return;
     // els must describe the layout at the start of the drag while we compute from it
-    els = HW.readElements(drag.doc.layout, drag.doc.images);
+    els = read(drag.doc.layout, drag.doc.images);
     if (ev.ctrlKey) guides = []; else [dx, dy] = snap(drag.group, dx, dy);
     const layout = moved(drag.doc.layout, drag.group, dx, dy);
     doc = { ...drag.doc, layout };
-    els = HW.readElements(layout, doc.images);
+    els = read(layout, doc.images);
     renderPanels();
   } else if (drag.mode === 'resize') {
     const e = drag.el;
     let layout = HW.patch(drag.doc.layout, e.paths.w, clamp(e.w + dx, 4, SW - e.x));
     layout = HW.patch(layout, e.paths.h, clamp(e.h + dy, 4, SH - e.y));
     doc = { ...drag.doc, layout };
-    els = HW.readElements(layout, doc.images);
+    els = read(layout, doc.images);
     renderPanels();
   }
   render();
@@ -762,7 +860,7 @@ function endDrag() {
     const after = doc;
     doc = before;
     setDoc(after);
-  } else { if (before) doc = before; els = HW.readElements(doc.layout, doc.images); refresh(); }
+  } else { if (before) doc = before; els = read(doc.layout, doc.images); refresh(); }
 }
 canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', endDrag);
@@ -825,7 +923,7 @@ function renderLayers() {
   root.replaceChildren();
   if (!doc) return;
   root.append(h('h3', {}, aod ? 'AOD layers' : 'Layers'), addMenu());
-  const icons = { digit: '#', number: '№', widget: '▢', text: 'T', bar: '▬', image: '▣', other: '?' };
+  const icons = { digit: '#', number: '№', widget: '▢', text: 'T', bar: '▬', image: '▣', hand: '↗', arc: '◔', other: '?' };
   const row = (e) => {
     const toggle = (set, symbol, title) => button(symbol, (ev) => {
       ev.stopPropagation();
@@ -877,8 +975,8 @@ function digitPanel(family) {
       field('Weight', select(style.weight, [['300', 'Light'], ['400', 'Regular'], ['700', 'Bold'], ['900', 'Black']], set('weight'))),
       field('Colour', input('color', style.color, set('color')))),
     h('div', { className: 'row' },
-      field('W', input('number', style.w, size('w', 97), { min: 4, max: 97 })),
-      field('H', input('number', style.h, size('h', 184), { min: 4, max: 184 }))),
+      field('W', input('number', style.w, size('w', Math.round(SW / 2)), { min: 4, max: Math.round(SW / 2) })),
+      field('H', input('number', style.h, size('h', Math.round(SH / 2)), { min: 4, max: Math.round(SH / 2) }))),
     h('div', { className: 'row' },
       field('Transparent', check),
       field('Behind', input('color', style.bg, set('bg'), { disabled: style.transparent }))),
@@ -910,8 +1008,9 @@ function textPanel(el) {
   };
   const codes = [0, 1, 2, 9, 12, 13, 17, 26, 231, 232, 233].filter((v) => !aod || AOD_VALUES.includes(v));
   if (!codes.includes(el.source)) codes.push(el.source);
-  const fontList = Object.entries(BAND_FONTS).map(([code, [size, family]]) => [code, `${family} ${size}`]);
-  if (!BAND_FONTS[el.font]) fontList.push([el.font, 'Font ' + el.font]);
+  const offered = HW.FONT_SETS[screen.fonts] || Object.keys(HW.FONTS).map(Number);
+  const fontList = offered.map((code) => [code, `${HW.FONTS[code][1]} ${HW.FONTS[code][0]}`]);
+  if (!offered.includes(el.font)) fontList.push([el.font, HW.FONTS[el.font] ? `${HW.FONTS[el.font][1]} ${HW.FONTS[el.font][0]}` : 'Font ' + el.font]);
   const colour = el.color;
   return panel('Text',
     field('Shows', select(el.source, codes.map((v) => [v, HW.VALUES[v] || 'value ' + v]), (v) => patchAll([el.sourcePath], [Number(v)]))),
@@ -922,18 +1021,46 @@ function textPanel(el) {
     note('The band draws this with its built-in font, so the preview is approximate. Make the box bigger if the band cuts the text off.'));
 }
 
+function movingPanel(el) {
+  const set = (path) => (v) => setDoc({ ...doc, layout: HW.patch(doc.layout, path, Math.round(Number(v)) || 0) });
+  const codes = [150, 151, 153, 154, 118, 155, 156, 157, 158, 161, 163].filter((v) => !aod || AOD_VALUES.includes(v));
+  if (!codes.includes(el.source)) codes.push(el.source);
+  const number = (label, value, onchange) => field(label, input('number', value, onchange));
+  const parts = [
+    field('Follows', select(el.source, codes.map((v) => [v, HW.VALUES[v] || 'value ' + v]), (v) => set(el.sourcePath)(v))),
+    h('div', { className: 'row' }, number('From °', el.from, set(el.fromPath)), number('To °', el.to, set(el.toPath))),
+  ];
+  if (el.kind === 'arc') {
+    parts.push(h('div', { className: 'row' }, number('Radius', el.radius, set(el.radiusPath)), number('Width', el.lineWidth, set(el.lineWidthPath))),
+      note('The picture is revealed along the ring as the value rises. 0° is twelve o’clock.'));
+  } else {
+    // the hand turns around this point of its picture; the box stays centred on the same spot of the screen
+    const pivot = (axis) => (v) => {
+      const p = { ...el.pivot, [axis]: Math.max(0, Math.round(Number(v)) || 0) };
+      const side = Math.max(4, 2 * Math.max(p.x, p.y)), cx = el.x + el.w / 2, cy = el.y + el.h / 2;
+      let layout = HW.patch(HW.patch(doc.layout, el.pivotPaths.x, p.x), el.pivotPaths.y, p.y);
+      layout = HW.patch(HW.patch(layout, el.paths.x, Math.max(0, Math.round(cx - side / 2))), el.paths.y, Math.max(0, Math.round(cy - side / 2)));
+      layout = HW.patch(HW.patch(layout, [...el.paths.x.slice(0, -1), 3], side), [...el.paths.x.slice(0, -1), 4], side);
+      setDoc({ ...doc, layout });
+    };
+    parts.push(h('div', { className: 'row' }, number('Pivot X', el.pivot.x, pivot('x')), number('Pivot Y', el.pivot.y, pivot('y'))),
+      note('The pivot is the point of the hand picture it turns around. The picture should point straight up.'));
+  }
+  return panel(el.kind === 'arc' ? 'Arc' : 'Clock hand', ...parts);
+}
+
 function aodPanel() {
   const lit = litShare();
-  const meter = h('div', { className: 'meter' + (lit > AOD_LIMIT ? ' over' : '') }, h('div', { style: `width:${Math.min(100, (lit / AOD_LIMIT) * 100)}%` }));
+  const meter = h('div', { className: 'meter' + (lit > aodLimit() ? ' over' : '') }, h('div', { style: `width:${Math.min(100, (lit / aodLimit()) * 100)}%` }));
   return panel('Always-on display',
-    h('div', {}, `${lit.toFixed(1)}% of pixels lit (limit ${AOD_LIMIT}%)`), meter,
+    h('div', {}, `${lit.toFixed(1)}% of pixels lit (limit ${aodLimit()}%)`), meter,
     button('Copy time from normal screen', copyTimeToAod),
     button('Remove the whole AOD', () => {
       selection.clear();
       els.filter((e) => e.kind !== 'widget' && e.ambient === 1).forEach((e) => selection.add(e.id));
       removeSelected();
     }, { disabled: !hasAod() }),
-    note('Shown while the band is idle. A face with an AOD is saved as version 2.2.'));
+    note(`Shown while the screen is idle.${screen.aod?.minor ? ` A face with an AOD is saved as version 2.${screen.aod.minor}.` : ''}`));
 }
 
 function renderInspector() {
@@ -999,7 +1126,8 @@ function renderInspector() {
       (v) => setDoc({ ...doc, layout: HW.patch(doc.layout, single.alignPath, Number(v)) }))), note('The preview of picture numbers is approximate.')));
   }
   if (single.kind === 'digit' || single.kind === 'number') root.append(digitPanel(familyOf(single)));
-  if (single.kind === 'image' || single.kind === 'bar') root.append(picturePanel(single));
+  if (single.kind === 'hand' || single.kind === 'arc') root.append(movingPanel(single));
+  if (['image', 'bar', 'hand', 'arc'].includes(single.kind)) root.append(picturePanel(single));
 }
 
 function renderPanels() { renderLayers(); renderInspector(); chrome(); }
@@ -1008,7 +1136,9 @@ function chrome() {
   $('#redo').disabled = !redoStack.length;
   $('#export').disabled = !doc;
   $('#title').disabled = !doc;
-  $('#modeNormal').disabled = $('#modeAod').disabled = !doc;
+  $('#modeNormal').disabled = !doc;
+  $('#modeAod').disabled = !doc || (!screen.aod && !hasAod());
+  $('#modeAod').title = doc && !screen.aod ? 'This device has no always-on display faces' : 'Always-on display';
   $('#modeNormal').classList.toggle('on', !aod);
   $('#modeAod').classList.toggle('on', aod);
   if (doc && document.activeElement !== $('#title')) $('#title').value = doc.title;
@@ -1021,7 +1151,12 @@ function setMode(next) { aod = next; selection.clear(); hover = null; refresh();
 
 // ---------- global controls ----------
 $('#open').onclick = $('#openBig').onclick = () => $('#file').click();
-$('#new').onclick = $('#newBig').onclick = startBlank;
+for (const list of [$('#new'), $('#newBig')]) {
+  for (const [code, sc] of Object.entries(HW.SCREENS).sort((a, b) => (b[0] === 'HWHD07') - (a[0] === 'HWHD07'))) {
+    if (!sc.xml && !sc.untested) list.append(h('option', { value: code }, `${sc.name} (${sc.w}×${sc.h})`));
+  }
+  list.onchange = () => { const code = list.value; list.value = ''; if (code) startBlank(code); };
+}
 $('#file').onchange = (e) => { if (e.target.files[0]) open(e.target.files[0]); e.target.value = ''; };
 $('#title').onchange = (e) => setDoc({ ...doc, title: e.target.value });
 $('#modeNormal').onclick = () => setMode(false);
