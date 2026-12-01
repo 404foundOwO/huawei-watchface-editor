@@ -188,6 +188,34 @@ async function checkFile(file) {
     assert.strictEqual(Buffer.from(HW.sha256Plain(data)).toString('hex'), createHash('sha256').update(data).digest('hex'), `size ${size}`);
   }
   ok('our own SHA-256 matches the system one');
+  { // a soft gradient with a little speckle, as in a photo of the sky
+    const w = 194, h = 120, sky = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) sky.set([40 + (x >> 3), 90 + (y >> 2) + ((x * 7 + y * 13) % 3), 200 - (x >> 4), 255], (y * w + x) * 4);
+    for (const [fmt, unit] of [[HW.RGB565, 2], [HW.ARGB8888, 1]]) {
+      assert.deepStrictEqual(HW.flatten(sky, w, h, 0, unit), sky);
+      const flat = HW.flatten(sky, w, h, 6, unit);
+      assert(flat.every((v, i) => Math.abs(v - sky[i]) <= (i % 4 === 3 ? 0 : 5)), 'a colour moved further than allowed');
+      const size = (px) => HW.packedSize(HW.fromRGBA(fmt, w, h, px, false));
+      assert(size(flat) < size(sky) * 0.6, `packs smaller: ${size(sky)} -> ${size(flat)}`);
+      assert(size(flat) < HW.packedSize(HW.fromRGBA(fmt, w, h, sky, true)), 'smaller than with dithering');
+    }
+    ok('flattening stays within its tolerance and packs smaller');
+    const probe = Uint8ClampedArray.from({ length: 40 * 30 * 4 }, (_, i) => (i * 7919 + (i >> 5) * 31) % 256), mid = HW.despeckle(probe, 40, 30);
+    for (let y = 0; y < 30; y++) for (let x = 0; x < 40; x++) for (let c = 0; c < 3; c++) {
+      const near = [];
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) near.push(probe[(Math.min(29, Math.max(0, y + dy)) * 40 + Math.min(39, Math.max(0, x + dx))) * 4 + c]);
+      assert.strictEqual(mid[(y * 40 + x) * 4 + c], near.sort((a, b) => a - b)[4]);
+    }
+    ok('speckle removal takes the median of each neighbourhood');
+    for (const count of [3, 6]) {
+      const few = HW.fewColours(sky, w, h, count, 1), seen = new Set();
+      for (let i = 0; i < few.length; i += 4) seen.add(`${few[i]},${few[i + 1]},${few[i + 2]}`);
+      assert(seen.size > 1 && seen.size <= count, `${seen.size} colours`);
+      assert.deepStrictEqual(HW.fewColours(sky, w, h, count, 1), few);
+      assert(HW.packedSize(HW.fromRGBA(HW.RGB565, w, h, few, false)) < HW.packedSize(HW.fromRGBA(HW.RGB565, w, h, sky, false)) / 2);
+    }
+    ok('redrawing in a few colours keeps to that number, repeats itself and packs smaller');
+  }
   const blank = await HW.newFace('Blank');
   assert.deepStrictEqual(HW.readElements(blank.layout, blank.images).map((e) => e.name), ['Background']);
   assert.strictEqual(blank.title, 'Blank'); ok('a new blank face opens');

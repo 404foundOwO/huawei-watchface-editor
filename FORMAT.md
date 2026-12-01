@@ -28,6 +28,9 @@ then layout (protobuf), picture table, picture data.
 - Picture "001" is the first. 001 is the band's 126×238 thumbnail. (Theme Studio reads its 24-bit input as
   16-bit, so its thumbnails come out scrambled. Our editor writes a correct one.)
 
+- The compression only gains from repeated words, so photos shrink when colour dithering is left out and nearly
+  equal neighbours are made equal (`flatten` in `editor/core.js`).
+
 ## Layout
 Schema: `official/template_watch2.proto`. Print any face with `python3 dump.py FILE.hwt`.
 

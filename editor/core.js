@@ -209,7 +209,90 @@
     return concat([head, layout, table, data]);
   }
 
+  // The middle value of each pixel's 3x3 neighbourhood, per channel: removes speckle and texture, keeps edges.
+  function despeckle(rgba, w, h) {
+    const out = Uint8ClampedArray.from(rgba), v = new Uint8Array(9);
+    const order = (i, j) => { if (v[i] > v[j]) { const t = v[i]; v[i] = v[j]; v[j] = t; } };
+    for (let y = 0; y < h; y++) {
+      const rows = [Math.max(0, y - 1), y, Math.min(h - 1, y + 1)];
+      for (let x = 0; x < w; x++) {
+        const columns = [Math.max(0, x - 1), x, Math.min(w - 1, x + 1)];
+        for (let c = 0; c < 3; c++) {
+          for (let k = 0; k < 9; k++) v[k] = rgba[(rows[(k / 3) | 0] * w + columns[k % 3]) * 4 + c];
+          // the smallest exchange network that leaves the median of nine in the middle
+          order(1, 2); order(4, 5); order(7, 8); order(0, 1); order(3, 4); order(6, 7); order(1, 2); order(4, 5); order(7, 8);
+          order(0, 3); order(5, 8); order(4, 7); order(3, 6); order(1, 4); order(2, 5); order(4, 7); order(4, 2); order(6, 4); order(4, 2);
+          out[(y * w + x) * 4 + c] = v[4];
+        }
+      }
+    }
+    return out;
+  }
+
+  // Redraw a picture with only "count" colours, chosen to suit it (k-means), after removing speckle.
+  // Large areas of exactly one colour pack very well. The same input always gives the same result.
+  function fewColours(rgba, w, h, count, passes = 1) {
+    let px = rgba;
+    for (let i = 0; i < passes; i++) px = despeckle(px, w, h);
+    const n = w * h, light = (i) => px[i * 4] * 3 + px[i * 4 + 1] * 6 + px[i * 4 + 2];
+    const sorted = Int32Array.from({ length: n }, (_, i) => i).sort((a, b) => light(a) - light(b) || a - b);
+    const centres = Array.from({ length: count }, (_, k) => { const i = sorted[Math.floor(((k + 0.5) * n) / count)]; return [px[i * 4], px[i * 4 + 1], px[i * 4 + 2]]; });
+    const nearest = (i) => {
+      let best = 0, least = Infinity;
+      for (let k = 0; k < count; k++) {
+        const c = centres[k], r = px[i * 4] - c[0], g = px[i * 4 + 1] - c[1], b = px[i * 4 + 2] - c[2];
+        const far = 3 * r * r + 4 * g * g + 2 * b * b;
+        if (far < least) { least = far; best = k; }
+      }
+      return best;
+    };
+    for (let round = 0; round < 10; round++) {
+      const sum = centres.map(() => [0, 0, 0, 0]);
+      for (let i = 0; i < n; i++) { const s = sum[nearest(i)]; s[0] += px[i * 4]; s[1] += px[i * 4 + 1]; s[2] += px[i * 4 + 2]; s[3]++; }
+      centres.forEach((c, k) => { if (sum[k][3]) for (let j = 0; j < 3; j++) c[j] = Math.round(sum[k][j] / sum[k][3]); });
+    }
+    const out = Uint8ClampedArray.from(px);
+    for (let i = 0; i < n; i++) { const c = centres[nearest(i)]; out[i * 4] = c[0]; out[i * 4 + 1] = c[1]; out[i * 4 + 2] = c[2]; }
+    return out;
+  }
+
+  // bytes a picture takes in the binary: its table entry, header and packed pixels
+  const packedSize = (im) => 16 + rle(im.raw).length;
+
   // ---------- pixels ----------
+  // Make a picture pack smaller: along each row, stretches of nearly the same colour become exactly one colour.
+  // The file only compresses repeats of whole 32-bit words, so stretches are counted in words ("unit" pixels
+  // each: 2 for the 16-bit format, 1 for 32-bit) and kept only from four words up. tolerance is how far apart,
+  // in steps of 0 to 255, the colours in a stretch may be (half as much again for red and blue).
+  function flatten(rgba, w, h, tolerance, unit) {
+    const out = Uint8ClampedArray.from(rgba);
+    if (!(tolerance > 0)) return out;
+    const limit = [tolerance * 1.5, tolerance, tolerance * 1.5], low = [0, 0, 0], high = [0, 0, 0], l = [0, 0, 0], u = [0, 0, 0];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w;) {
+        low.fill(255); high.fill(0);
+        let n = 0;
+        grow: while (x + n + unit <= w) {
+          for (let c = 0; c < 3; c++) {
+            l[c] = low[c]; u[c] = high[c];
+            for (let k = 0; k < unit; k++) {
+              const v = rgba[(y * w + x + n + k) * 4 + c];
+              if (v < l[c]) l[c] = v;
+              if (v > u[c]) u[c] = v;
+            }
+            if (u[c] - l[c] > limit[c]) break grow;
+          }
+          for (let c = 0; c < 3; c++) { low[c] = l[c]; high[c] = u[c]; }
+          n += unit;
+        }
+        if (n < 4 * unit) { x += unit; continue; }
+        for (let i = x; i < x + n; i++) for (let c = 0; c < 3; c++) out[(y * w + i) * 4 + c] = (low[c] + high[c] + 1) >> 1;
+        x += n;
+      }
+    }
+    return out;
+  }
+
   function toRGBA(im) {
     const n = im.w * im.h, out = new Uint8ClampedArray(n * 4);
     for (let i = 0; i < n; i++) {
@@ -793,7 +876,7 @@
 
   const HW = {
     RGB565, ARGB8888, SCREENS, FONTS, FONT_SETS, moveTo,
-    VALUES, readZip, writeZip, parseBin, buildBin, toRGBA, fromRGBA, patch, fields, readElements, openHwt, saveHwt, sha256, sha256Plain,
+    VALUES, readZip, writeZip, parseBin, buildBin, toRGBA, fromRGBA, patch, fields, readElements, openHwt, saveHwt, sha256, sha256Plain, flatten, despeckle, fewColours, packedSize,
     png, parseXml, writeXml, xmlDifference, newFace, makeLayer, makeContainer, addLayer, addWidget, removeAt, setPictures, references, compact, blankImage,
   };
   if (typeof module !== 'undefined') module.exports = HW;

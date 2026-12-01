@@ -241,6 +241,31 @@ try {
   await input('#gPX', 0); const leftEnd = await box(); await input('#gPX', 1000); await input('#gPY', 0); now = await box();
   expect(now.cx > leftEnd.cx + 0.2 && now.cy < 0.5, 'picture sliders');
   await input('#gX', 0); await input('#gY', 0); await field('#gSize', '1'); await js(`document.querySelector('[data-place="middle"]').click()`);
+  // file size: smaller settings give smaller files, and the figure shown is close to the truth
+  await field('#gDevice', 'HWHD07'); await field('#gWidget', '9'); await field('#gSize', '1');
+  const sizes = {};
+  for (const quality of ['best', 'balanced', 'small', 'poster', 'tiny']) {
+    await field('#gQuality', quality);
+    for (let i = 0; i < 40 && !(await js(`document.querySelector('#gBytes').textContent.startsWith('About')`)); i++) await sleep(100);
+    const shown = await js(`Number(/About (\\d+) KB/.exec(document.querySelector('#gBytes').textContent)?.[1])`);
+    const real = await js(`(async()=>{ dirty = false; await Gallery.create(); const o = await HW.openHwt(await buildFile()); return o.originalBin.length / 1024; })()`);
+    sizes[quality] = real;
+    expect(Math.abs(shown - real) <= real * 0.05 + 2, `${quality}: says ${shown} KB, the file for the watch is ${real.toFixed(0)} KB`);
+  }
+  expect(sizes.small <= sizes.balanced && sizes.balanced < sizes.best * 0.85 && sizes.tiny <= sizes.poster + 1, 'smaller settings give smaller files');
+  const preview = `(async()=>{ dirty = false; await Gallery.create(); const o = await HW.openHwt(await buildFile()); const p = HW.toRGBA(o.images[0]); let lit = 0; for (let i = 0; i < p.length; i += 4) lit += p[i] | p[i + 1] | p[i + 2] ? 1 : 0; return { lit, packed: HW.packedSize(o.images[0]), size: o.originalBin.length / 1024 }; })()`;
+  const withPreview = await js(preview);
+  await js(`document.querySelector('#gBlank').click()`); await sleep(500);
+  const shownBlank = await js(`Number(/About (\\d+) KB/.exec(document.querySelector('#gBytes').textContent)?.[1])`), emptied = await js(preview);
+  expect(withPreview.lit > 1000 && emptied.lit === 0 && emptied.packed < 100 && emptied.size < withPreview.size && Math.abs(shownBlank - emptied.size) <= emptied.size * 0.05 + 2, `blank preview: ${withPreview.size.toFixed(0)} KB to ${emptied.size.toFixed(0)} KB, says ${shownBlank}`);
+  await js(`document.querySelector('#gEdit').click()`); await sleep(700);
+  expect(await js(`(()=>{ const box = [...document.querySelectorAll('#inspector label')].find((l) => /Blank preview/.test(l.textContent))?.querySelector('input'); selection.clear(); refresh(); return true; })()`) && await js(`[...document.querySelectorAll('#inspector label')].find((l) => /Blank preview/.test(l.textContent)).querySelector('input').checked`), 'the editor shows the same blank-preview choice');
+  await js(`[...document.querySelectorAll('#inspector label')].find((l) => /Blank preview/.test(l.textContent)).querySelector('input').click()`);
+  await js(`dirty = false; document.querySelector('#galleryOpen').click()`); await js('Gallery.ready()');
+  expect(await js(`!blankPreview && !document.querySelector('#gBlank').checked`), 'switching it off in the editor shows in the gallery');
+  const boxes = `[...document.querySelectorAll('input[type=checkbox]')].filter((b) => b.offsetParent).map((b) => Math.round(b.getBoundingClientRect().width))`;
+  expect(await js(`(()=>{ const w = ${boxes}; return w.length >= 3 && w.every((v) => v >= 12); })()`), 'every tick box is visible ' + JSON.stringify(await js(boxes)));
+  await field('#gQuality', 'balanced');
   const inside = `(()=>{ const d = HW.SCREENS[Gallery.opt.code]; return Gallery.arrange().items.every((i) => i.x >= 0 && i.y >= 0 && i.x + i.w <= d.w && i.y + i.h <= d.h); })()`;
   const codes = await js(`[...document.querySelector('#gDevice').options].map((o) => o.value)`);
   for (const code of codes) for (const [size, stacked] of [['0.4', false], ['3', false], ['3', true]]) {
@@ -278,6 +303,7 @@ try {
   await js('selection.clear(); refresh()'); await shot('gallery-3-editor');
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await js(`document.querySelector('#galleryOpen').click()`); await sleep(500);
+  expect(await js(`[...document.querySelectorAll('#gallery input[type=checkbox]')].every((b) => b.getBoundingClientRect().width >= 16)`), 'tick boxes are visible on a phone');
   expect(await js(`(()=>{ const g = document.querySelector('#gallery'); return g.scrollWidth <= 390 && document.querySelector('#gView').getBoundingClientRect().height >= 300; })()`), 'gallery fits a phone');
   await shot('gallery-4-phone'); await js(`document.querySelector('#gallery').scrollTop = 9999`); await sleep(300); await shot('gallery-5-phone-bottom');
   await send('Emulation.setTouchEmulationEnabled', { enabled: true });

@@ -7,8 +7,12 @@ const Gallery = (() => {
   const NAMES = { 'sans-serif': 'Sans', serif: 'Serif', monospace: 'Mono', cursive: 'Handwriting', 'system-ui': 'System' };
   const PLACES = { 0: 5, 1: 4, 2: 3, 9: 3 }, TAP = { 0: 10, 2: 11, 9: 17 };
   // place: 'top', 'middle', 'bottom' or '' once moved by hand; then cx, cy (the block's centre, 0 to 1) count
-  const opt = { code: 'HWHD07', font: 'sans-serif', weight: '700', color: '#ffffff', date: true, stacked: false, widget: '9', size: 1, place: 'middle', cx: 0.5, cy: 0.5 };
+  const opt = { code: 'HWHD07', font: 'sans-serif', weight: '700', color: '#ffffff', date: true, stacked: false, widget: '9', size: 1, place: 'middle', cx: 0.5, cy: 0.5, quality: 'balanced' };
   const SMALLEST = 0.4;
+  // How hard the photo is compressed. Dithering hides colour steps but its speckle hardly packs at all; the last
+  // two redraw the photo in a few colours, the only thing that shrinks a very detailed one a lot.
+  const QUALITY = { best: { dither: true }, balanced: { flat: 4 }, small: { flat: 10 }, poster: { colours: 6, passes: 1 }, tiny: { colours: 3, passes: 2 } };
+  let shrunk = null, waiting = null; // the photo as it will be stored, for the preview and the size
   const crop = { zoom: 1, x: 0.5, y: 0.5 }; // x, y: the point of the picture in the middle of the screen, 0 to 1
   const fingers = new Map();
   let photo = null, art = null, version = 0, made = null, move = null, shownAt = null, building = Promise.resolve();
@@ -32,6 +36,38 @@ const Gallery = (() => {
     const f = framing();
     g.imageSmoothingQuality = 'high';
     g.drawImage(photo, f.cx - f.vw / 2, f.cy - f.vh / 2, f.vw, f.vh, 0, 0, w, h);
+  }
+  // the cropped photo in the face's own picture format
+  function background() {
+    const { w, h, rgb565 } = dims(), q = QUALITY[opt.quality];
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    drawPhoto(g);
+    const full = g.getImageData(0, 0, w, h).data;
+    const px = q.colours ? HW.fewColours(full, w, h, q.colours, q.passes) : HW.flatten(full, w, h, q.flat, rgb565 ? 2 : 1);
+    return HW.fromRGBA(rgb565 ? HW.RGB565 : HW.ARGB8888, w, h, px, q.dither);
+  }
+  // everything the stored photo depends on
+  const photoState = () => [photoNumber, opt.code, opt.quality, crop.zoom, crop.x, crop.y].join();
+  let photoNumber = 0;
+  // About how big the file for the watch will be: the photo, its small preview, and each lettering picture.
+  function estimate(face) {
+    const { w, h, thumb, rgb565 } = dims(), fmt = rgb565 ? HW.RGB565 : HW.ARGB8888;
+    const like = { w: thumb[0], h: thumb[1], fmt };
+    const preview = blankPreview ? blackPreview(like) : shrinkPreview(face, like);
+    const layout = arrange();
+    const lettering = new Set(layout.items.flatMap((i) => i.list));
+    return 1200 + [shrunk.image, preview, ...lettering].reduce((n, im) => n + HW.packedSize(im), 0);
+  }
+  // once things stop moving, show the photo as it will be stored and say how big the file gets
+  function settle() {
+    clearTimeout(waiting);
+    waiting = setTimeout(() => {
+      if (!photo || !art || root.hidden || move) return;
+      shrunk = { state: photoState(), image: background() };
+      draw();
+    }, 200);
   }
   const keepCrop = (cx, cy) => { crop.x = cx / photo.width; crop.y = cy / photo.height; const f = framing(); crop.x = f.cx / photo.width; crop.y = f.cy / photo.height; };
   function pan(dx, dy) { const f = framing(); keepCrop(f.cx - dx / f.s, f.cy - dy / f.s); }
@@ -212,7 +248,7 @@ const Gallery = (() => {
 
   // ---------- preview ----------
   function drawFacePreview(g, layout) {
-    drawPhoto(g);
+    if (shrunk?.state === photoState()) g.drawImage(picture(shrunk.image), 0, 0); else drawPhoto(g);
     for (const i of layout.items) {
       if (i.kind === 'image') g.drawImage(picture(i.list[0]), i.x, i.y);
       else if (i.kind === 'digit') g.drawImage(picture(i.list[pictureNumber(i.source)] ?? i.list[0]), i.x, i.y);
@@ -271,6 +307,9 @@ const Gallery = (() => {
     out.fillStyle = '#fff'; out.strokeStyle = '#0d99ff'; out.lineWidth = 2;
     out.fillRect(left + b.w * z - 6, top + b.h * z - 6, 12, 12); out.strokeRect(left + b.w * z - 6, top + b.h * z - 6, 12, 12);
     sliders(layout);
+    if (!photo) $('#gBytes').textContent = '';
+    else if (shrunk?.state !== photoState()) { $('#gBytes').textContent = 'Working out the size…'; settle(); }
+    else if (!move) $('#gBytes').textContent = `About ${Math.round(estimate(small) / 1024)} KB goes to the watch.`;
     $('#gHint').textContent = !photo ? (touchScreen.matches ? 'Tap here to choose a picture.' : 'Click here to choose a picture, or drop one in.')
       : touchScreen.matches ? 'Drag the picture or the clock. Pinch the picture to zoom, pinch the clock to resize it.'
         : 'Drag the picture or the clock. Scroll to zoom the picture; scroll over the clock, or pull its corner, to resize it.';
@@ -297,12 +336,8 @@ const Gallery = (() => {
     load(await HW.newFace(name, opt.code));
     const images = doc.images.slice();
     let layout = doc.layout;
-    const { w, h, aod: hasScreenAod } = dims();
-    const c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    const g = c.getContext('2d', { willReadFrequently: true });
-    drawPhoto(g);
-    images[1] = HW.fromRGBA(images[1].fmt, w, h, g.getImageData(0, 0, w, h).data, true); // picture 2 is the background
+    const { aod: hasScreenAod } = dims();
+    images[1] = background(); // picture 2 is the background
     const numbers = new Map(); // each picture is stored once, however many elements use it
     const ref = (im) => { if (!numbers.has(im)) numbers.set(im, images.push(im) - 1); return numbers.get(im); };
     const ambient = hasScreenAod ? 0 : undefined;
@@ -332,12 +367,13 @@ const Gallery = (() => {
     $('#gFont').replaceChildren(...fonts.map((f) => h('option', { value: f }, NAMES[f] || f)));
     $('#gFont').value = opt.font;
   }
-  function open() { root.hidden = false; fontMenu(); if (art) draw(); else rebuild(); }
+  function open() { root.hidden = false; $('#gBlank').checked = blankPreview; fontMenu(); if (art) draw(); else rebuild(); }
   function close() { root.hidden = true; refresh(); }
   async function choose(file) {
     try {
       const bmp = await createImageBitmap(file);
       photo = bmp;
+      photoNumber++;
       Object.assign(crop, { zoom: 1, x: 0.5, y: 0.5 });
       for (const e of root.querySelectorAll('.needsPhoto')) e.disabled = false;
       $('#gName').value = file.name.replace(/\.[^.]+$/, '').slice(0, 30);
@@ -366,6 +402,8 @@ const Gallery = (() => {
   for (const [id, key] of [['#gDevice', 'code'], ['#gFont', 'font'], ['#gWeight', 'weight'], ['#gColour', 'color'], ['#gWidget', 'widget']]) {
     $(id).onchange = (e) => { opt[key] = e.target.value; rebuild(); };
   }
+  $('#gQuality').onchange = (e) => { opt.quality = e.target.value; draw(); };
+  $('#gBlank').onchange = (e) => { blankPreview = e.target.checked; draw(); };
   $('#gDate').onchange = (e) => { opt.date = e.target.checked; rebuild(); };
   $('#gStacked').onchange = (e) => { opt.stacked = e.target.checked; rebuild(); };
   $('#gFontLoad').onclick = () => $('#gFontFile').click();

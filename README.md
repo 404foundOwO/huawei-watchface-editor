@@ -16,6 +16,11 @@ date on or off, choose battery, steps, heart rate or calories to show under the 
 want it, size it (one line or two) and export. Everything works with a mouse (drag, wheel, corner handle),
 touch (drag, pinch), the sliders, or the keyboard (arrows move the clock, `+` and `-` resize it).
 
+**File size** sets how hard the photo is compressed: *Best picture*, *Balanced* (usual), *Smaller*, or redrawn in
+a few colours (*Flat colours*, *Smallest*). The size sent to the watch is shown, and the preview shows the photo as it
+will be stored. Smooth pictures shrink a lot with any setting; very detailed ones mainly in few colours.
+**Blank preview** leaves the small picture in the watch’s own face list black, which saves more space.
+
 To try your own changes from a phone, serve your copy over a private network such as Tailscale (only the addresses
 you list can connect; the traffic is plain `http`):
 

@@ -72,6 +72,9 @@
       <div class="panel">
         <label class="field"><span>For</span><select id="gDevice"></select></label>
         <label class="field"><span>Name</span><input id="gName" maxlength="40" value="My photo"></label>
+        <label class="field"><span>File size</span><select id="gQuality"><option value="best">Best picture (biggest)</option><option value="balanced" selected>Balanced</option><option value="small">Smaller</option><option value="poster">Flat colours (like a poster)</option><option value="tiny">Smallest (3 colours)</option></select></label>
+        <label class="field"><input id="gBlank" type="checkbox"><span>Blank preview in the watch’s list (saves space)</span></label>
+        <p id="gBytes" class="note"></p>
         <button id="gExport" class="primary" disabled>Export .hwt</button>
         <button id="gEdit" disabled>Fine-tune in the editor</button>
       </div>

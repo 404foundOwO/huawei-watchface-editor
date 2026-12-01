@@ -23,7 +23,8 @@ const view = { zoom: 2, x: 0, y: 0 };
 const preview = { time: '10:08', day: '18', month: '10', weekday: 'FRI', battery: '80', steps: '7645', heart: '97', calories: '420' };
 const styles = new Map(); // "mode:family" -> look of generated pictures
 const fonts = [...GENERIC];
-let dither = true, fit = 'cover';
+let dither = false, fit = 'cover';
+let blankPreview = false; // leave the watch's own small picture of the face black, to save space
 
 // ---------- document ----------
 const byId = (id) => els.find((e) => e.id === id);
@@ -629,15 +630,30 @@ async function jpeg(w, ht, ambient) {
 }
 // the device's own small preview is picture 1; redraw it at the size and format it already has
 function thumbnail(old) {
-  const c = document.createElement('canvas');
-  c.width = old.w; c.height = old.h;
-  const g = c.getContext('2d', { willReadFrequently: true });
-  g.imageSmoothingQuality = 'high';
+  if (blankPreview) return blackPreview(old);
   const small = document.createElement('canvas');
   small.width = SW; small.height = SH;
   drawFace(small.getContext('2d'));
-  g.drawImage(small, 0, 0, old.w, old.h);
-  return HW.fromRGBA(old.fmt, old.w, old.h, g.getImageData(0, 0, old.w, old.h).data, false);
+  return shrinkPreview(small, old);
+}
+// a tiny preview can lose some fine colour: it then takes much less of the file
+const THUMB_TOLERANCE = 14;
+const packable = (like, rgba) => HW.fromRGBA(like.fmt, like.w, like.h, HW.flatten(rgba, like.w, like.h, THUMB_TOLERANCE, like.fmt === HW.RGB565 ? 2 : 1), false);
+// a plain black picture of the same size and format: it packs to almost nothing
+const blackPreview = (like) => HW.fromRGBA(like.fmt, like.w, like.h, Uint8ClampedArray.from({ length: like.w * like.h * 4 }, (_, i) => (i % 4 === 3 ? 255 : 0)), false);
+function blankPreviewField(onchange) {
+  const check = h('input', { type: 'checkbox', checked: blankPreview });
+  check.onchange = () => { blankPreview = check.checked; onchange?.(); };
+  return h('label', { className: 'field' }, check, h('span', {}, 'Blank preview in the watch’s list (saves space)'));
+}
+// the small preview made from a drawing of the face
+function shrinkPreview(drawing, like) {
+  const c = document.createElement('canvas');
+  c.width = like.w; c.height = like.h;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(drawing, 0, 0, like.w, like.h);
+  return packable(like, g.getImageData(0, 0, like.w, like.h).data);
 }
 // size of a preview picture already in the file, or the usual one for this screen
 async function previewSize(name, usual) {
@@ -649,7 +665,7 @@ async function previewSize(name, usual) {
 }
 
 async function buildFile() {
-  const changed = doc.layout !== face.layout || doc.images !== face.images || !face.entries.some((e) => e.name === 'preview/cover.jpg');
+  const changed = blankPreview || doc.layout !== face.layout || doc.images !== face.images || !face.entries.some((e) => e.name === 'preview/cover.jpg');
   let images = doc.images;
   const previews = {};
   if (changed) {
@@ -1022,9 +1038,9 @@ function picturePanel(el) {
     isBg ? field('Solid colour', input('color', '#000000', (v) => repaint(el.image, (g, w, ht) => { g.fillStyle = v; g.fillRect(0, 0, w, ht); }))) : null,
     isBg ? null : field('Tint', input('color', '#ffffff', (v) => tint(el.image, v))),
     el.kind === 'bar' ? field('Plain bar colour', input('color', '#35d07f', (v) => replaceImages([[el.image, barImage(doc.images[el.image].w, doc.images[el.image].h, v)]]))) : null,
-    doc.images[el.image].fmt === HW.RGB565 ? field('Smooth gradients (dither)', check) : null,
+    doc.images[el.image].fmt === HW.RGB565 ? field('Smooth gradients (bigger file)', check) : null,
     original ? button('Restore original picture', () => replaceImages([[el.image, face.images[el.image]]])) : null,
-    isBg ? note('Lines and icons painted on the old background go away when you replace it. Pick fit and dither before choosing the image.') : null);
+    isBg ? note('Lines and icons painted on the old background go away when you replace it. Pick fit and smoothing before choosing the image.') : null);
 }
 
 function textPanel(el) {
@@ -1107,6 +1123,7 @@ function renderInspector() {
         note('Only for looking at in the editor. The band shows real values.')),
       families.includes('time') ? digitPanel('time') : null,
       background ? picturePanel(background) : null,
+      panel('Export', blankPreviewField(() => { dirty = true; })),
     ].filter(Boolean));
     return;
   }
