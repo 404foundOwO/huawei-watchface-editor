@@ -2,10 +2,13 @@
 
 A watchface editor for Huawei bands and watches: Band 6–10, Watch Fit and Fit 2, Watch D, Watch GT 2, GT 2 Pro,
 GT 3/4 and Watch 3/4. So far only a Band 8 has been tried on real hardware: see [Devices](#devices).
-It runs in the browser from local files, with no server, no install and nothing uploaded.
+It runs entirely in your browser: no install, and nothing is uploaded.
+
+**[Open the editor](https://404foundowo.github.io/huawei-watchface-editor/)**
 
 ## Use it
-Open `editor/index.html`. Pick a device under **New…**, or drop in an existing `.hwt` as a template.
+Open the website above, or `editor/index.html` from a copy of this repository. Pick a device under **New…**, or drop
+in an existing `.hwt` as a template.
 **Export .hwt** downloads the face; install it from your phone with [Gadgetbridge](https://gadgetbridge.org).
 
 **Gallery face** is the simple way: choose a photo, drag and zoom to crop it, pick colour and font, switch the
@@ -13,8 +16,8 @@ date on or off, choose battery, steps, heart rate or calories to show under the 
 want it, size it (one line or two) and export. Everything works with a mouse (drag, wheel, corner handle),
 touch (drag, pinch), the sliders, or the keyboard (arrows move the clock, `+` and `-` resize it).
 
-To use it from your phone, serve it over a private network such as Tailscale (only the addresses you list can
-connect; the traffic is plain `http`):
+To try your own changes from a phone, serve your copy over a private network such as Tailscale (only the addresses
+you list can connect; the traffic is plain `http`):
 
     python3 tools/serve.py "$(tailscale ip -4)" PHONE_ADDRESS     # then open http://COMPUTER_ADDRESS:8123
 
@@ -54,6 +57,7 @@ are refused.
 | `tools/theme-studio.sh` | run Huawei Theme Studio on Linux with Steam's Proton 8.0 |
 | `tools/serve.py` | serve the editor to chosen devices on a private network |
 | `tools/build-page.py` | pack the editor into one HTML file (`dist/`) |
+| `.github/workflows/pages.yml` | publishes `editor/` to the website on every change |
 
 ## Tests
     node editor/test-core.js EXAMPLE.hwt
