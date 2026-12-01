@@ -96,6 +96,15 @@ try {
   await js(`selection.clear(); selection.add(els.find((e)=>e.source===52 && e.kind==='digit').id); refresh()`);
   await js(`(async()=>{ Object.assign(styleFor('week'), {color:'#ffcc00', w:80, h:30}); await restyle('week'); })()`);
   expect(await js(`sane() && doc.images[els.find((e)=>e.source===52).digits[0]].w === 80 && els.filter((e)=>e.kind==='digit' && e.source>=59).every((e)=>doc.images[e.digits[0]].w === 45)`), 'restyling weekday leaves time digits alone');
+  // changing a number's alignment leaves its box where it is
+  await menu('Steps number');
+  const held = await js(`(()=>{ const n = els.find((e) => e.kind === 'number'); selection.clear(); selection.add(n.id); refresh(); return [n.x, n.y, n.align]; })()`);
+  for (const align of ['0', '1']) {
+    await js(`(()=>{ const s = [...document.querySelectorAll('#inspector label')].find((l) => l.textContent.startsWith('Align')).querySelector('select'); s.value = '${align}'; s.dispatchEvent(new Event('change')); })()`);
+    expect(await js(`(()=>{ const n = els.find((e) => e.kind === 'number'); return n.align === ${align} && n.x === ${held[0]} && n.y === ${held[1]}; })()`), `number stays put when aligned ${align === '0' ? 'left' : 'centre'}`);
+  }
+  while (await js(`els.some((e) => e.kind === 'number')`)) await key('z', 'KeyZ', 2, 90);
+  await js(`selection.clear(); selection.add(els.find((e)=>e.source===52 && e.kind==='digit').id); refresh()`);
   // delete
   await key('Delete', 'Delete', 0, 46);
   expect(await js(`!els.some((e)=>e.source===52) && els.length === 13`), 'Delete key removes the selected element');
@@ -306,6 +315,8 @@ try {
       if (digits !== '52,59,60,61,62,70,71') return 'digits ' + digits;
       const n = list.find((e) => e.kind === 'number');
       if (!n || n.source !== ${source} || !n.parent) return 'widget';
+      const shown = Gallery.arrange().items.find((i) => i.kind === 'number');
+      if (n.x !== shown.x || n.y !== shown.y || n.align !== 1 || n.anchor.x !== Math.floor(shown.w / 2) || n.anchor.y !== Math.floor(shown.h / 2)) return 'number misplaced ' + [n.x, n.y, shown.x, shown.y];
       if (!list.every((e) => e.kind !== 'digit' || e.digits.every((i) => o.images[i] && o.images[i].w > 1))) return 'missing picture';
       const bg = list.find((e) => e.name === 'Background');
       if (!bg || o.images[bg.image].fmt !== (HW.SCREENS['${code}'].rgb565 ? HW.RGB565 : HW.ARGB8888)) return 'background';

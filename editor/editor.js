@@ -467,11 +467,12 @@ async function addElement(item) {
       }
     } else if (item.number !== undefined) {
       const style = styleFor('n' + item.number);
-      const made = await glyphs([...'0123456789', '-'], style);
+      // The last picture is for "no value". A Band 8 also draws it in its top left corner, so it is left empty.
+      const made = [...await glyphs([...'0123456789'], style), { fmt: HW.ARGB8888, w: style.w, h: style.h, raw: new Uint8Array(style.w * style.h * 4) }];
       const numbers = store(images, layout, made);
       const places = { 0: 5, 2: 3, 9: 3 }[item.number];
       const w = Math.min(SW, places * style.w), x = Math.round((SW - w) / 2), y = spot(Math.round((SW - Math.min(SW, places * style.w)) / 2), w, style.h, Math.round(SH * 0.8));
-      const spec = { kind: 'number', source: item.number, digits: numbers.slice(0, 10), defaults: [numbers[10], numbers[10]], align: 1, x, y, ambient };
+      const spec = { kind: 'number', source: item.number, digits: numbers.slice(0, 10), defaults: [numbers[10], numbers[10]], align: 1, x, y, w: places * style.w, h: style.h, ambient };
       // reference the digits before asking for another free slot
       layout = HW.addLayer(layout, 1, spec).layout;
       const [previewImage] = store(images, layout, [{ fmt: HW.ARGB8888, w, h: style.h, raw: new Uint8Array(w * style.h * 4) }]);
@@ -1166,8 +1167,11 @@ function renderInspector() {
   }
   if (single.kind === 'text') root.append(textPanel(single));
   if (single.kind === 'number') {
-    root.append(panel('Number', field('Align', select(single.align, [[0, 'Left'], [1, 'Centre'], [2, 'Right']],
-      (v) => setDoc({ ...doc, layout: HW.patch(doc.layout, single.alignPath, Number(v)) }))), note('The preview of picture numbers is approximate.')));
+    root.append(panel('Number', field('Align', select(single.align, [[0, 'Left'], [1, 'Centre'], [2, 'Right']], (v) => {
+      // what the stored position means depends on the alignment: rewrite it so the box stays where it is
+      const align = Number(v), layout = HW.patch(doc.layout, single.alignPath, align);
+      setDoc({ ...doc, layout: HW.moveTo(layout, { ...single, anchor: HW.anchor({ ...single, align }) }, single.x, single.y) });
+    })), note('The preview of picture numbers is approximate. Right alignment has not been checked on a device.')));
   }
   if (single.kind === 'digit' || single.kind === 'number') root.append(digitPanel(familyOf(single)));
   if (single.kind === 'hand' || single.kind === 'arc') root.append(movingPanel(single));

@@ -176,7 +176,7 @@ const Gallery = (() => {
       set.ones = await date('left');
     }
     if (widget !== '') {
-      set.number = await lettering([...'0123456789', '-'], size(17), size(24));
+      set.number = await lettering([...'0123456789'], size(17), size(24));
       set.icon = icon(Number(widget), size(22));
     }
     return set;
@@ -407,8 +407,9 @@ const Gallery = (() => {
       const at = { kind: i.kind, x: i.x, y: i.y, ambient };
       if (i.kind === 'image') return { ...at, image: ref(i.list[0]) };
       if (i.kind === 'digit') return { ...at, source: i.source, digits: i.list.map(ref) };
-      const dash = ref(i.list[10]);
-      return { ...at, source: i.source, digits: i.list.slice(0, 10).map(ref), defaults: [dash, dash], align: 1 };
+      // the "no value" picture is left empty: a Band 8 also draws it in its top left corner
+      const { w: cw, h: ch } = i.list[0], none = ref({ fmt: HW.ARGB8888, w: cw, h: ch, raw: new Uint8Array(cw * ch * 4) });
+      return { ...at, source: i.source, digits: i.list.map(ref), defaults: [none, none], align: 1, w: i.w, h: i.h };
     };
     for (const i of items.filter((v) => !v.widget)) layout = HW.addLayer(layout, i.source === 52 || i.source >= 70 ? 2 : 1, spec(i)).layout;
     const inWidget = items.filter((v) => v.widget);

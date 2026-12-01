@@ -41,6 +41,11 @@ Schema: `official/template_watch2.proto`. Print any face with `python3 dump.py F
 - Widget container: tap rectangle, layers, preview picture, tap app (10 steps, 11 heart, 17 battery, as seen).
 - Text colour is R, G, B, A.
 
+- Number pictures with centre alignment are placed by their **centre** (both directions); left-aligned ones by
+  their top left corner. Right alignment has not been checked. (Band 8.)
+- On a Band 8 a visible “no value” picture also showed in the top left corner of the screen (matched by its
+  shape), so the editor stores empty ones.
+
 ## Value codes (from `official/fara-watch-spec-1.0.json`)
 0 steps, 1 calories, 2 heart rate, 9 battery, 12 hour, 13 minute, 17 date, 51 month, 52 weekday,
 59–62 hour/minute digits, 63–64 second digits, 70–71 date digits, 153 minute ratio, 157 heart ratio,

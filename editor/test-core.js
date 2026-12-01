@@ -65,11 +65,12 @@ async function checkFile(file) {
   assert(els.length && !els.some((e) => e.kind === 'other')); ok(`${els.length} elements understood`);
   for (const el of els) {
     for (const [key, p] of Object.entries(el.paths)) {
-      assert.deepStrictEqual(bytes(HW.patch(face.layout, p, el[key])), bytes(face.layout), `${el.id}.${key}`);
+      const shift = el.anchor?.[key] ?? 0; // a centred number stores its centre, not its corner
+      assert.deepStrictEqual(bytes(HW.patch(face.layout, p, el[key] + shift)), bytes(face.layout), `${el.id}.${key}`);
       const moved = HW.readElements(HW.patch(face.layout, p, 151), face.images);
       for (const other of moved) {
         const before = els.find((e) => e.id === other.id);
-        for (const k of ['x', 'y']) assert.strictEqual(other[k], other.id === el.id && k === key ? 151 : before[k]);
+        for (const k of ['x', 'y']) assert.strictEqual(other[k], other.id === el.id && k === key ? 151 - shift : before[k]);
       }
     }
   }
@@ -95,7 +96,7 @@ async function checkFile(file) {
   const added = [];
   for (const [label, spec] of specs) { const r = HW.addLayer(layout, label, spec); layout = r.layout; added.push([r.id, spec]); }
   const w = HW.addWidget(layout, { rect: { x: 0, y: 0, w: 50, h: 40 }, preview: pic, tapApp: 11,
-    layers: [{ kind: 'number', x: 9, y: 10, digits: Array(10).fill(pic), defaults: [pic, pic], align: 1, source: 2 }] });
+    layers: [{ kind: 'number', x: 9, y: 10, w: 30, h: 20, digits: Array(10).fill(pic), defaults: [pic, pic], align: 1, source: 2 }] });
   layout = w.layout;
   let now = HW.readElements(layout, images);
   assert.strictEqual(now.length, els.length + 6);
@@ -215,6 +216,22 @@ async function checkFile(file) {
       assert(HW.packedSize(HW.fromRGBA(HW.RGB565, w, h, few, false)) < HW.packedSize(HW.fromRGBA(HW.RGB565, w, h, sky, false)) / 2);
     }
     ok('redrawing in a few colours keeps to that number, repeats itself and packs smaller');
+  }
+  { // a centred number is stored by its centre, and moving it keeps it that way
+    const base = await HW.newFace('Numbers');
+    const images = [...base.images, { fmt: HW.ARGB8888, w: 24, h: 20, raw: new Uint8Array(24 * 20 * 4) }], n = images.length - 1;
+    const spec = { kind: 'number', source: 2, digits: Array(10).fill(n), defaults: [n, n], x: 60, y: 130, w: 72, h: 20 };
+    for (const [align, stored] of [[1, [96, 140]], [0, [60, 130]]]) {
+      let { layout } = HW.addLayer(base.layout, 1, { ...spec, align });
+      let el = HW.readElements(layout, images).find((e) => e.kind === 'number');
+      const point = () => [el.paths.x, el.paths.y].map((p) => { let b = layout; for (const [f, i] of p.slice(0, -1)) b = field(b, f)[i].data; return field(b, p[p.length - 1])[0].val; });
+      assert.deepStrictEqual([el.x, el.y, el.w, el.h, point()], [60, 130, 72, 20, stored]);
+      layout = HW.moveTo(layout, el, 10, 40);
+      el = HW.readElements(layout, images).find((e) => e.kind === 'number');
+      assert.deepStrictEqual([el.x, el.y, point()], [10, 40, [stored[0] - 50, stored[1] - 90]]);
+    }
+    assert.throws(() => HW.makeLayer(0, { ...spec, align: 1, w: undefined }));
+    ok('centred numbers are anchored at their centre, left ones at their corner');
   }
   const blank = await HW.newFace('Blank');
   assert.deepStrictEqual(HW.readElements(blank.layout, blank.images).map((e) => e.name), ['Background']);

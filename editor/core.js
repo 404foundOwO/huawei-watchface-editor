@@ -460,6 +460,8 @@
         el = { kind: 'number', digits, image: digits[0], ...source(5), align: num(body, 4), alignPath: [...base, 4], ...at(3), ...sizeOf(digits[0]) };
         el.places = { 0: 5, 1: 4, 2: 3, 9: 3 }[el.source] ?? 2;
         el.w *= el.places;
+        el.anchor = anchor(el);
+        el.x -= el.anchor.x; el.y -= el.anchor.y; // here x, y are always the box's top left corner
         el.name = valueName(el.source) + ' number';
       } else if (f === BODY.bar && sub(body, 2)) {
         const image = imageIndex(str(body, 1));
@@ -523,6 +525,15 @@
   const rectangle = (r) => message(int(1, r.x), int(2, r.y), int(3, r.w), int(4, r.h));
   const imageRef = (f, index) => blob(f, enc.encode(imageName(index)));
 
+  // Where a number's stored position lies inside its box: a centred number (align 1) is placed by its centre,
+  // both ways (seen on a Band 8); the others by the top left corner.
+  const anchor = (n) => (n.align === 1 ? { x: Math.floor(n.w / 2), y: Math.floor(n.h / 2) } : { x: 0, y: 0 });
+  function storedPoint(s) {
+    check(s.align !== 1 || (s.w > 0 && s.h > 0), 'a centred number needs the size of its box');
+    const a = anchor(s);
+    return { x: s.x + a.x, y: s.y + a.y };
+  }
+
   // spec: {kind, x, y, ambient, ...}; picture fields are picture indexes (0 = first picture).
   function makeLayer(index, s) {
     // the field is optional: faces may leave it out for the normal screen
@@ -531,7 +542,7 @@
       text: () => message(blob(1, rectangle(s)), blob(2, message(s.color.map((c, i) => int(i + 1, c)))), int(3, s.font), int(4, s.align), int(5, s.source), ambient(7)),
       image: () => message(imageRef(1, s.image), blob(2, point(s)), ambient(5)),
       digit: () => message(s.digits.map((i) => imageRef(1, i)), blob(2, point(s)), int(3, s.source), ambient(6)),
-      number: () => message(s.digits.map((i) => imageRef(1, i)), s.defaults.map((i) => imageRef(2, i)), blob(3, point(s)), int(4, s.align), int(5, s.source), blob(6, new Uint8Array()), ambient(13)),
+      number: () => message(s.digits.map((i) => imageRef(1, i)), s.defaults.map((i) => imageRef(2, i)), blob(3, point(storedPoint(s))), int(4, s.align), int(5, s.source), blob(6, new Uint8Array()), ambient(13)),
       bar: () => message(imageRef(1, s.image), blob(2, rectangle(s)), int(3, s.source), ambient(6)),
       hand: () => message(imageRef(1, s.image), blob(2, rectangle(s)), blob(3, point(s.pivot)), int(4, s.from), int(5, s.to), int(6, s.source), ambient(9)),
       arc: () => message(imageRef(1, s.image), blob(2, rectangle(s)), blob(3, point(s.centre)), int(4, s.radius), int(5, s.lineWidth), int(6, s.from), int(7, s.to), int(8, s.source), ambient(12)),
@@ -569,7 +580,8 @@
 
   // Move an element's top left corner (and anything stored relative to the screen that belongs to it).
   function moveTo(layout, el, x, y) {
-    layout = patch(patch(layout, el.paths.x, x), el.paths.y, y);
+    const a = el.anchor || { x: 0, y: 0 };
+    layout = patch(patch(layout, el.paths.x, x + a.x), el.paths.y, y + a.y);
     for (const l of el.linked || []) layout = patch(patch(layout, l.paths.x, x + l.dx), l.paths.y, y + l.dy);
     return layout;
   }
@@ -875,7 +887,7 @@
   }
 
   const HW = {
-    RGB565, ARGB8888, SCREENS, FONTS, FONT_SETS, moveTo,
+    RGB565, ARGB8888, SCREENS, FONTS, FONT_SETS, moveTo, anchor,
     VALUES, readZip, writeZip, parseBin, buildBin, toRGBA, fromRGBA, patch, fields, readElements, openHwt, saveHwt, sha256, sha256Plain, flatten, despeckle, fewColours, packedSize,
     png, parseXml, writeXml, xmlDifference, newFace, makeLayer, makeContainer, addLayer, addWidget, removeAt, setPictures, references, compact, blankImage,
   };
