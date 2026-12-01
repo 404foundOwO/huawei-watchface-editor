@@ -70,16 +70,27 @@
         <label class="field"><span>Under the clock</span><select id="gWidget"><option value="">Nothing</option><option value="9" selected>Battery</option><option value="0">Steps</option><option value="2">Heart rate</option><option value="1">Calories</option></select></label>
       </div>
       <div class="panel">
-        <label class="field"><span>For</span><select id="gDevice"></select></label>
-        <label class="field"><span>Name</span><input id="gName" maxlength="40" value="My photo"></label>
-        <label class="field"><span>File size</span><select id="gQuality"><option value="best">Best picture (biggest)</option><option value="balanced" selected>Balanced</option><option value="small">Smaller</option><option value="poster">Flat colours (like a poster)</option><option value="tiny">Smallest (3 colours)</option></select></label>
+        <h3>File size</h3>
+        <div id="gTiles" class="tiles"></div>
+        <button id="gCompare" class="needsPhoto" disabled>Compare with original</button>
         <label class="field"><input id="gBlank" type="checkbox"><span>Blank preview in the watch’s list (saves space)</span></label>
         <p id="gBytes" class="note"></p>
+      </div>
+      <div class="panel">
+        <label class="field"><span>For</span><select id="gDevice"></select></label>
+        <label class="field"><span>Name</span><input id="gName" maxlength="40" value="My photo"></label>
         <button id="gExport" class="primary" disabled>Export .hwt</button>
         <button id="gEdit" disabled>Fine-tune in the editor</button>
       </div>
     </div>
   </div>
+</div>
+<div id="compare" hidden>
+  <div class="gBar"><strong id="cName">Compare</strong><span class="spacer"></span><button id="cClose">Done</button></div>
+  <canvas id="cView"></canvas>
+  <p class="note">Drag across the picture. Left of the line: your photo. Right: what the watch gets.</p>
+  <div class="slider"><span>Line</span><input id="cLine" type="range" min="0" max="100" value="50" aria-label="Comparison line"></div>
+  <div id="cChoices" class="choices"></div>
 </div>
 <div id="toast" hidden></div>
 <script src="core.js"></script>

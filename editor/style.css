@@ -80,6 +80,16 @@ button.danger:hover:not(:disabled) { background: #7a2e2e; border-color: #ff5c5c;
 .slider button { flex: none; width: 30px; padding: 0; }
 .slider output { flex: none; width: 34px; text-align: right; color: #999; }
 .gSide input[type=checkbox] + span { color: inherit; }
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.tiles button { height: auto; padding: 5px 4px; display: flex; flex-direction: column; align-items: center; gap: 3px; white-space: normal; line-height: 1.2; }
+.tiles canvas { width: 100%; height: auto; border-radius: 12% / 6%; background: #000; }
+.tiles.round canvas { border-radius: 50%; }
+.tiles small { color: #999; min-height: 1.2em; }
+#compare { position: fixed; inset: 0; z-index: 6; display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; background: #1e1e1e; }
+#cView { flex: 1; width: 100%; min-height: 0; touch-action: none; cursor: ew-resize; }
+#compare .note { text-align: center; padding: 0 16px; }
+#compare .slider { width: min(420px, 100%); margin: 0 auto; padding: 0 16px; }
+.choices { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; padding: 0 16px; }
 /* touch screens have no hover, so the lock and eye buttons stay visible */
 @media (hover: none) { .layer button { opacity: .7; } .layer { height: 36px; } }
 /* a smallish window: drop the name so the buttons are not squeezed */

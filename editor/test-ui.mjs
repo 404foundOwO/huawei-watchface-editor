@@ -245,7 +245,7 @@ try {
   await field('#gDevice', 'HWHD07'); await field('#gWidget', '9'); await field('#gSize', '1');
   const sizes = {};
   for (const quality of ['best', 'balanced', 'small', 'poster', 'tiny']) {
-    await field('#gQuality', quality);
+    await js(`document.querySelector('[data-quality="${quality}"]').click()`);
     for (let i = 0; i < 40 && !(await js(`document.querySelector('#gBytes').textContent.startsWith('About')`)); i++) await sleep(100);
     const shown = await js(`Number(/About (\\d+) KB/.exec(document.querySelector('#gBytes').textContent)?.[1])`);
     const real = await js(`(async()=>{ dirty = false; await Gallery.create(); const o = await HW.openHwt(await buildFile()); return o.originalBin.length / 1024; })()`);
@@ -265,7 +265,28 @@ try {
   expect(await js(`!blankPreview && !document.querySelector('#gBlank').checked`), 'switching it off in the editor shows in the gallery');
   const boxes = `[...document.querySelectorAll('input[type=checkbox]')].filter((b) => b.offsetParent).map((b) => Math.round(b.getBoundingClientRect().width))`;
   expect(await js(`(()=>{ const w = ${boxes}; return w.length >= 3 && w.every((v) => v >= 12); })()`), 'every tick box is visible ' + JSON.stringify(await js(boxes)));
-  await field('#gQuality', 'balanced');
+  await js(`document.querySelector('[data-quality="balanced"]').click()`);
+  // every setting has its own little preview with its size
+  const tileSizes = `[...document.querySelectorAll('#gTiles button')].map((b) => Number(/(\\d+) KB/.exec(b.querySelector('small').textContent)?.[1]))`;
+  await sleep(800); // the tiles refresh once things have been still for a moment
+  for (let i = 0; i < 60 && !(await js(`${tileSizes}.every((v) => v > 0)`)); i++) await sleep(100);
+  const onTiles = await js(tileSizes);
+  expect(onTiles.length === 5 && ['best', 'balanced', 'small', 'poster', 'tiny'].every((q, i) => Math.abs(onTiles[i] - sizes[q]) <= sizes[q] * 0.05 + 2), `five previews with sizes ${onTiles.join(', ')}`);
+  expect(await js(`new Set([...document.querySelectorAll('#gTiles canvas')].map((c) => c.toDataURL())).size >= 3 && document.querySelector('[data-quality="balanced"]').classList.contains('on')`), 'the previews differ and the chosen one is marked');
+  await js(`document.querySelector('[data-quality="tiny"]').click(); document.querySelector('#gCompare').click()`); await sleep(500);
+  const half = `(()=>{ const c = document.querySelector('#cView'), [x, y, z] = document.querySelector('#compare').dataset.shown.split(',').map(Number), r = c.getBoundingClientRect(), k = c.width / r.width, g = c.getContext('2d');
+    const colours = (from, to) => { const seen = new Set(); for (let px = from; px < to; px += 3) for (let py = 5; py < 60; py += 3) seen.add(g.getImageData(Math.round((x + px * z) * k), Math.round((y + py * z) * k), 1, 1).data.slice(0, 3).join()); return seen.size; };
+    return { left: colours(30, 80), right: colours(115, 165), name: document.querySelector('#cName').textContent }; })()`;
+  const sides = await js(half);
+  expect(sides.right <= 3 && sides.left > sides.right * 3 && /^3 colours · \d+ KB$/.test(sides.name), `compare: full colour left (${sides.left}), stored right (${sides.right}), "${sides.name}"`);
+  await shot('gallery-7-compare');
+  { const r = await js(`(()=>{ const r = document.querySelector('#cView').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await mouse('mousePressed', r.x, r.y); await mouse('mouseMoved', r.x + 600, r.y); await mouse('mouseReleased', r.x + 600, r.y); await sleep(200); }
+  expect(await js(`document.querySelector('#cLine').value === '100'`) && (await js(half)).right > 3, 'dragging moves the line');
+  await js(`document.querySelector('[data-compare="balanced"]').click()`); await sleep(500);
+  expect(await js(`Gallery.opt.quality === 'balanced' && document.querySelector('#cName').textContent.startsWith('Balanced')`), 'settings can be switched while comparing');
+  await key('Escape', 'Escape', 0, 27);
+  expect(await js(`document.querySelector('#compare').hidden && Gallery.isOpen()`), 'Escape closes the comparison only');
   const inside = `(()=>{ const d = HW.SCREENS[Gallery.opt.code]; return Gallery.arrange().items.every((i) => i.x >= 0 && i.y >= 0 && i.x + i.w <= d.w && i.y + i.h <= d.h); })()`;
   const codes = await js(`[...document.querySelector('#gDevice').options].map((o) => o.value)`);
   for (const code of codes) for (const [size, stacked] of [['0.4', false], ['3', false], ['3', true]]) {
@@ -304,6 +325,11 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await js(`document.querySelector('#galleryOpen').click()`); await sleep(500);
   expect(await js(`[...document.querySelectorAll('#gallery input[type=checkbox]')].every((b) => b.getBoundingClientRect().width >= 16)`), 'tick boxes are visible on a phone');
+  expect(await js(`(()=>{ const t = [...document.querySelectorAll('#gTiles button')].map((b) => b.getBoundingClientRect()); return t.every((r) => r.width >= 90 && r.left >= 0 && r.right <= 390 && r.height > 100); })()`), 'the previews fit a phone, three to a row');
+  await js(`document.querySelector('#gTiles').scrollIntoView()`); await sleep(1500); await shot('gallery-8-phone-tiles');
+  await js(`document.querySelector('#gCompare').click()`); await sleep(500); await shot('gallery-9-phone-compare');
+  expect(await js(`(()=>{ const c = document.querySelector('#compare'); return c.scrollWidth <= 390 && document.querySelector('#cView').getBoundingClientRect().height > 400 && document.querySelector('#cClose').getBoundingClientRect().bottom < 844; })()`), 'comparing fits a phone');
+  await js(`document.querySelector('#cClose').click(); document.querySelector('#gallery').scrollTop = 0`); await sleep(300);
   expect(await js(`(()=>{ const g = document.querySelector('#gallery'); return g.scrollWidth <= 390 && document.querySelector('#gView').getBoundingClientRect().height >= 300; })()`), 'gallery fits a phone');
   await shot('gallery-4-phone'); await js(`document.querySelector('#gallery').scrollTop = 9999`); await sleep(300); await shot('gallery-5-phone-bottom');
   await send('Emulation.setTouchEmulationEnabled', { enabled: true });
