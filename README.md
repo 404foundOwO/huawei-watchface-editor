@@ -65,3 +65,6 @@ Huawei's files and other people's watchfaces are left out. For `dump.py`, copy
 or `Lab-widgets.hwt`, or any `.hwt` in `official/devices/`, `test-core.js` also compares the editor's output with them.
 
 This project is not affiliated with Huawei.
+
+## License
+[MIT](LICENSE). It covers this project's own code and notes, not Huawei's software or files.
