@@ -1,4 +1,6 @@
-# Huawei Band watchface format (194×368, screen code HWHD07)
+# Huawei watchface format
+
+Most of this was learned on the 194×368 bands (screen code `HWHD07`); see “Other screens” for the rest.
 
 Learned from a Band 6 community face and from Huawei Theme Studio 11.0.20.310 (its exports,
 its converter code and its definition files, copied to `official/`).
@@ -47,6 +49,40 @@ Schema: `official/template_watch2.proto`. Print any face with `python3 dump.py F
 
 ## Theme Studio's limits for this band
 25 layers, 750–790 KB of pictures, 800 KB file. AOD: at most 20 % of pixels lit.
+
+## Other screens
+| Code | Size | Devices | Format |
+|---|---|---|---|
+| HWHD01 | 390×390 round | Watch GT 2 (42 mm) | binary above |
+| HWHD02 | 454×454 round | Watch GT 2 (46 mm), GT 2 Pro | binary above |
+| HWHD06 | 280×456 | Watch Fit, Watch D | binary above |
+| HWHD07 | 194×368 | Band 6–10, Watch Fit mini | binary above |
+| HWHD11 | 336×480 | Watch Fit 2 | binary above, layout from `template_watch3.proto` (signed positions) |
+| HWHD09 | 466×466 round | Watch GT 3/4, Watch 3/4 | zip with `watchface.bin` **and** XML + PNG (below) |
+| HWHD10 / 12 | 320×360, 240×240 | kids watches | XML + PNG (not supported) |
+| HWHD13 / 14 | 408×480, 286×482 | Watch Fit 3–5, Band 11 | not in this Theme Studio version; unknown |
+
+- Away from the band, pictures are BGRA (`0x8888`), including the background and the thumbnail.
+  Thumbnail sizes: 250×250 (round), 157×255, 126×238 (band), 188×269.
+- Screens without an always-on display leave `ambient_mode` out.
+- 280×456: Theme Studio exports two files, one with AOD (version 2.7) and one without (2.3).
+- Clock hand (draw type 5): picture, `rotate_rect`, `rotate_point_hand`, start angle, end angle, value.
+  The hand turns around the centre of `rotate_rect`; `rotate_point_hand` is the matching point inside
+  the picture. The picture points at twelve o’clock.
+- Arc (draw type 7): picture, rect, `center_point` (screen coordinates), radius, line width, start
+  angle, end angle, value. The picture is revealed along the ring.
+- Values for hands: 150 hour (12 h), 151 hour (24 h), 153 minute, 154 second.
+
+## 466×466 faces
+`com.huawei.watchface` is a zip: `watchface.bin` (the binary above), `watchface/watch_face_config.xml`,
+`watchface/watch_face_info.xml` and `watchface/res/A100_001.png`… (picture N of the binary as RGBA PNG).
+The XML says what the binary says, with these differences: layer numbers start at 1; colours are
+`#AARRGGBB`; a text font is `text_font` (100 Roboto Condensed, 110 Roboto) plus `text_size` (20, 26, 36,
+38); bars and arcs name `res_primary`, optionally `res_secondary`, and `line_cap`; a number from pictures has
+`res_invalid` and `res_default` (the binary lists them in that order). The editor changes the binary,
+rewrites the XML and PNG files, and refuses a face whose XML it cannot reproduce.
+Theme Studio needs `A100_000.png` (a full-screen composite) in a project before it will export, and takes
+one file each for `res_default` and `res_invalid`.
 
 ## Confirmed on the band
 On a Band 8: changed digit pictures show (2026-11-30). AOD works, both from a Theme Studio export and

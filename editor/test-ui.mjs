@@ -3,7 +3,8 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-const [S, hwt] = process.argv.slice(2);
+import path from 'node:path';
+const [S, hwt] = process.argv.slice(2).map((p) => path.resolve(p)); // the browser needs full paths
 fs.mkdirSync(S, { recursive: true });
 { // a small test picture: 60 x 90, one colour
   const chunk = (type, data) => { const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(data.length + 12);
@@ -11,6 +12,13 @@ fs.mkdirSync(S, { recursive: true });
   const head = Buffer.alloc(13); head.writeUInt32BE(60, 0); head.writeUInt32BE(90, 4); head.set([8, 2, 0, 0, 0], 8);
   const rows = Buffer.concat(Array.from({ length: 90 }, () => Buffer.from([0, ...Array(60).fill([40, 90, 200]).flat()])));
   fs.writeFileSync(`${S}/bg.png`, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]));
+}
+{ // a wide two-colour "photo" for the gallery: 800 x 600, red on the left, green on the right
+  const chunk = (type, data) => { const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(data.length + 12);
+    out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(zlib.crc32(body), data.length + 8); return out; };
+  const head = Buffer.alloc(13); head.writeUInt32BE(800, 0); head.writeUInt32BE(600, 4); head.set([8, 2, 0, 0, 0], 8);
+  const rows = Buffer.concat(Array.from({ length: 600 }, (_, y) => Buffer.from([0, ...Array.from({ length: 800 }, (_, x) => (x < 400 ? [150, y >> 3, 60] : [20, 150, y >> 3])).flat()])));
+  fs.writeFileSync(`${S}/photo.png`, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]));
 }
 const chrome = spawn('chromium', ['--headless=new', '--remote-debugging-port=9333', `--user-data-dir=${S}/chrome-prof`,
   '--window-size=1440,900', '--no-first-run', 'about:blank'], { stdio: 'ignore' });
@@ -25,8 +33,10 @@ const js = async (expression, userGesture = false) => {
 const shot = async (name) => fs.writeFileSync(`${S}/${name}.png`, Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
 const setFile = async (selectorJs, path) => {
   const { result } = await send('Runtime.evaluate', { expression: selectorJs });
+  await js(`window.__doc = typeof doc === 'object' ? doc : null; document.querySelector('#toast').className = ''`);
   await send('DOM.setFileInputFiles', { objectId: result.objectId, files: [path] });
-  await sleep(700);
+  for (let i = 0; i < 60; i++) { await sleep(250); if (await js(`doc !== window.__doc || document.querySelector('#toast').className === 'error'`)) break; }
+  await sleep(500);
 };
 const mouse = (type, x, y, extra = {}) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...extra });
 // centre of an element in page coordinates
@@ -120,7 +130,8 @@ try {
   await menu('Time (hours and minutes)'); await menu('Date'); await menu('Weekday name'); await menu('Steps');
   await send('Page.setInterceptFileChooserDialog', { enabled: true });
   chooser = null; await js(`pickPicture()`, true); for (let i = 0; i < 30 && !chooser; i++) await sleep(100);
-  if (chooser) { await send('DOM.setFileInputFiles', { backendNodeId: chooser.backendNodeId, files: [`${S}/bg.png`] }); await sleep(800); }
+  if (chooser) { await send('DOM.setFileInputFiles', { backendNodeId: chooser.backendNodeId, files: [`${S}/bg.png`] });
+    for (let i = 0; i < 60 && !(await js(`els.some((e)=>e.kind==='image' && e.name!=='Background')`)); i++) await sleep(250); }
   await send('Page.setInterceptFileChooserDialog', { enabled: false });
   expect(await js(`els.some((e)=>e.kind==='image' && e.name!=='Background') && sane()`), 'picture from a file');
   await key('Delete', 'Delete', 0, 46);
@@ -145,6 +156,151 @@ try {
     await js('selection.clear(); refresh()'); await shot(`screen-${code}`);
     expect(await js(`(async()=>{ const u = await buildFile(); const o = await HW.openHwt(u); const t = await createImageBitmap(new Blob([o.entries.find((e)=>e.name==='preview/cover.jpg').data]));
       return o.screen.code === '${code}' && HW.readElements(o.layout, o.images, o.screen).length === els.length && o.images[0].w === HW.SCREENS['${code}'].thumb[0] && t.width === HW.SCREENS['${code}'].cover[0]; })()`), `${code}: exports and reopens with matching previews`);
+  }
+  const xmlWatch = new URL('../official/devices/HWHD09.hwt', import.meta.url);
+  if (fs.existsSync(xmlWatch)) { // a 466 watch face: binary plus XML
+    await js('dirty = false');
+    await setFile(`document.querySelector('#file')`, path.resolve(xmlWatch.pathname));
+    expect(await js(`SW === 466 && Boolean(face.xmlFace) && els.length === 13`), '466 watch: opens');
+    for (const label of ['Time (hours and minutes)', 'Weekday name', 'Clock hands (hour, minute, second)', 'Battery arc', 'Minute bar', 'Steps number']) await menu(label);
+    await js('selection.clear(); refresh()'); await shot('screen-HWHD09');
+    expect(await js(`(async()=>{ const o = await HW.openHwt(await buildFile()); return Boolean(o.xmlFace) && HW.readElements(o.layout, o.images, o.screen).length === els.length; })()`), '466 watch: exports and reopens, XML included');
+  }
+  // gallery face: a photo, cropped, with date, clock and one value
+  await js(`dirty = false; document.querySelector('#galleryOpen').click()`); await js('Gallery.ready()');
+  expect(await js(`Gallery.isOpen() && document.querySelector('#gExport').disabled`), 'gallery opens and waits for a picture');
+  const field = async (id, value) => { await js(`(()=>{ const e = document.querySelector('${id}'); if (e.type === 'checkbox') e.checked = ${JSON.stringify(value)}; else e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event(e.type === 'range' ? 'input' : 'change')); })()`); await js('Gallery.ready()'); };
+  {
+    const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('#gFile')` });
+    await send('DOM.setFileInputFiles', { objectId: result.objectId, files: [`${S}/photo.png`] });
+    for (let i = 0; i < 40 && (await js(`document.querySelector('#gExport').disabled`)); i++) await sleep(250);
+  }
+  expect(await js(`document.querySelector('#gName').value === 'photo'`), 'gallery takes the picture and names the face after it');
+  await sleep(300); await shot('gallery-1');
+  // page coordinates of a point given in watch pixels
+  const spotOn = (x, y) => js(`(()=>{ const c = document.querySelector('#gView'), r = c.getBoundingClientRect(), d = HW.SCREENS[Gallery.opt.code];
+    const z = Math.min((r.width - 24) / d.w, (r.height - 24) / d.h); return { x: r.left + (r.width - d.w * z) / 2 + ${x} * z, y: r.top + (r.height - d.h * z) / 2 + ${y} * z, z }; })()`);
+  const swipe = async (x, y, dx, dy) => { const p = await spotOn(x, y); await mouse('mousePressed', p.x, p.y);
+    for (let i = 1; i <= 8; i++) await mouse('mouseMoved', p.x + dx * p.z * i / 8, p.y + dy * p.z * i / 8);
+    await mouse('mouseReleased', p.x + dx * p.z, p.y + dy * p.z); await sleep(150); };
+  await swipe(20, 20, 60, 0);
+  expect(await js(`Gallery.crop.x < 0.45 && Gallery.opt.place === 'middle'`), 'dragging the picture crops it and leaves the clock');
+  await swipe(20, 20, 4000, 4000);
+  expect(await js('Math.abs(Gallery.crop.x - (194 / 2) / (368 / 600) / 800) < 0.001 && Gallery.crop.y === 0.5'), 'the picture cannot be dragged off the screen');
+  await field('#gZoom', '2');
+  expect(await js('Gallery.crop.zoom === 2'), 'zoom slider');
+  const before = await js('({ ...Gallery.arrange().box, cx: Gallery.crop.x })');
+  await swipe(97, before.y + before.h / 2, 0, -50);
+  expect(await js(`Gallery.arrange().box.y < ${before.y} - 40 && Gallery.crop.x === ${before.cx}`), 'dragging the clock moves the whole block only');
+  for (const [place, test] of [['top', 'b.y === 18'], ['bottom', 'b.y + b.h === 368 - 18'], ['middle', 'Math.abs(b.y + b.h / 2 - 184) <= 1']]) {
+    await js(`document.querySelector('[data-place="${place}"]').click()`);
+    expect(await js(`(()=>{ const b = Gallery.arrange().box; return ${test} && Math.abs(b.x + b.w / 2 - 97) <= 1; })()`), `position button ${place}`);
+  }
+  await field('#gColour', '#ffcc00'); await field('#gFont', 'serif'); await field('#gDate', false); await field('#gWidget', '');
+  expect(await js('Gallery.arrange().items.length === 5'), 'date and widget can be switched off');
+  await field('#gDate', true); await field('#gWidget', '0');
+  expect(await js('Gallery.arrange().items.length === 10'), 'and on again');
+  await shot('gallery-2');
+  // sizing, with every kind of control
+  await field('#gDevice', 'HWHD07'); await field('#gWidget', '9'); await field('#gZoom', '1.5');
+  const box = () => js('({ ...Gallery.arrange().box, size: Gallery.size(), zoom: Gallery.crop.zoom, cx: Gallery.crop.x, cy: Gallery.crop.y })');
+  const ready = async () => { await sleep(100); await js('Gallery.ready()'); await sleep(100); };
+  await js(`document.querySelector('[data-place="middle"]').click()`);
+  const normal = await box();
+  await field('#gSize', '0.6'); let now = await box();
+  expect(now.w < normal.w * 0.7 && now.h < normal.h * 0.7 && Math.abs(now.y + now.h / 2 - 184) <= 1 && (await js(`document.querySelector('#gSizeText').textContent`)) === '60%', `size slider shrinks the whole block (${normal.w}x${normal.h} to ${now.w}x${now.h})`);
+  await field('#gSize', '3'); now = await box();
+  expect(now.w > normal.w && now.x >= 0 && now.x + now.w <= 194 && now.y >= 0 && now.y + now.h <= 368, `largest one-line size fits the screen (${now.w}x${now.h}, ${Math.round(now.size * 100)}%)`);
+  const oneLine = now.size;
+  await field('#gStacked', true); await field('#gSize', '3'); now = await box();
+  expect(now.size > oneLine * 1.3 && now.x + now.w <= 194 && now.y >= 10 && now.y + now.h <= 358 && await js('Gallery.arrange().items.length === 9'), `two lines can be bigger (${Math.round(now.size * 100)}%)`);
+  await shot('gallery-6-stacked');
+  await field('#gStacked', false); await field('#gSize', '1');
+  await js(`document.querySelector('#gSmaller').click()`); await ready();
+  expect(Math.abs((await box()).size - 0.95) < 0.001, 'minus button');
+  await js(`document.querySelector('#gBigger').click()`); await ready();
+  expect(Math.abs((await box()).size - 1) < 0.001, 'plus button');
+  const wheel = async (x, y, deltaY, modifiers = 0) => { const p = await spotOn(x, y); await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY, modifiers }); await ready(); };
+  let was = await box(); await wheel(97, was.y + was.h / 2, 100); now = await box();
+  expect(now.size < was.size && now.zoom === was.zoom, 'wheel over the clock resizes it');
+  was = now; await wheel(20, 20, -100); now = await box();
+  expect(now.zoom > was.zoom && now.size === was.size, 'wheel over the picture zooms it');
+  was = now; await wheel(20, 20, 8, 2); now = await box();
+  expect(now.zoom < was.zoom * 0.95, 'touchpad pinch (Ctrl + wheel) zooms');
+  await field('#gSize', '1'); was = await box();
+  await swipe(was.x + was.w, was.y + was.h, -35, -35); await ready(); now = await box();
+  expect(now.size < 0.8 && now.cx === was.cx && now.cy === was.cy, `pulling the corner resizes (${Math.round(now.size * 100)}%)`);
+  await js('document.activeElement.blur()'); was = now;
+  await key('ArrowDown', 'ArrowDown', 0, 40); await key('ArrowRight', 'ArrowRight', 8, 39); now = await box();
+  expect(now.y === was.y + 1 && now.x === Math.min(was.x + 10, 194 - was.w), 'arrow keys move the clock');
+  await key('-', 'Minus', 0, 189); await ready();
+  expect((await box()).size < now.size, 'minus key resizes');
+  await field('#gX', '3'); await field('#gY', '7'); await js(`document.querySelector('#gX').dispatchEvent(new Event('input')); document.querySelector('#gY').dispatchEvent(new Event('input'))`); now = await box();
+  expect(now.x === 3 && now.y === 7, 'position sliders');
+  const input = async (id, value) => { await js(`(()=>{ const e = document.querySelector('${id}'); e.value = '${value}'; e.dispatchEvent(new Event('input')); })()`); await sleep(100); };
+  await input('#gPX', 0); const leftEnd = await box(); await input('#gPX', 1000); await input('#gPY', 0); now = await box();
+  expect(now.cx > leftEnd.cx + 0.2 && now.cy < 0.5, 'picture sliders');
+  await input('#gX', 0); await input('#gY', 0); await field('#gSize', '1'); await js(`document.querySelector('[data-place="middle"]').click()`);
+  const inside = `(()=>{ const d = HW.SCREENS[Gallery.opt.code]; return Gallery.arrange().items.every((i) => i.x >= 0 && i.y >= 0 && i.x + i.w <= d.w && i.y + i.h <= d.h); })()`;
+  const codes = await js(`[...document.querySelector('#gDevice').options].map((o) => o.value)`);
+  for (const code of codes) for (const [size, stacked] of [['0.4', false], ['3', false], ['3', true]]) {
+    await field('#gDevice', code); await field('#gStacked', stacked); await field('#gWidget', '0'); await field('#gSize', size);
+    expect(await js(`(async()=>{ dirty = false; await Gallery.create(); const o = await HW.openHwt(await buildFile()); return o.screen.code === '${code}' && HW.readElements(o.layout, o.images, o.screen).length >= 10; })()`) && await js(inside),
+      `gallery ${code}, size ${size}${stacked ? ', two lines' : ''}: ${await js('Math.round(Gallery.size() * 100)')}%, on screen and exports`);
+    expect(await js(`(()=>{ const d = HW.SCREENS['${code}']; return !d.round || Gallery.arrange().items.every((i) => [i.x, i.x + i.w].every((x) => [i.y, i.y + i.h].every((y) => Math.hypot(x - d.w / 2, y - d.h / 2) <= d.w / 2 + 1))); })()`), `gallery ${code}, size ${size}: nothing cut off by a round screen`);
+  }
+  await field('#gStacked', false); await field('#gSize', '1');
+  for (const code of codes) for (const widget of ['9', '0', '2', '1']) {
+    await field('#gDevice', code); await field('#gWidget', widget);
+    const source = Number(widget);
+    const result = await js(`(async()=>{ dirty = false; if (!(await Gallery.create())) return 'not made';
+      const o = await HW.openHwt(await buildFile()), list = HW.readElements(o.layout, o.images, o.screen);
+      const digits = list.filter((e) => e.kind === 'digit').map((e) => e.source).sort((a, b) => a - b).join();
+      if (o.screen.code !== '${code}') return 'screen ' + o.screen.code;
+      if (digits !== '52,59,60,61,62,70,71') return 'digits ' + digits;
+      const n = list.find((e) => e.kind === 'number');
+      if (!n || n.source !== ${source} || !n.parent) return 'widget';
+      if (!list.every((e) => e.kind !== 'digit' || e.digits.every((i) => o.images[i] && o.images[i].w > 1))) return 'missing picture';
+      const bg = list.find((e) => e.name === 'Background');
+      if (!bg || o.images[bg.image].fmt !== (HW.SCREENS['${code}'].rgb565 ? HW.RGB565 : HW.ARGB8888)) return 'background';
+      const px = HW.toRGBA(o.images[bg.image]); if (!(px[0] + px[1] > 80)) return 'black background';
+      return 'ok ' + Math.round(o.images.reduce((s, m) => s + m.raw.length, 0) / 1024); })()`);
+    expect(String(result).startsWith('ok') && await js(inside), `gallery ${code}, widget ${widget}: exports and reopens (${result} KB of pictures)`);
+  }
+  await field('#gDevice', 'HWHD07'); await field('#gWidget', '9'); await field('#gColour', '#ffffff'); await field('#gFont', 'sans-serif');
+  await js(`dirty = false; document.querySelector('[data-place="middle"]').click()`);
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: S }).catch(() => send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: S }));
+  fs.rmSync(`${S}/photo.hwt`, { force: true });
+  await js(`document.querySelector('#gExport').click()`); for (let i = 0; i < 40 && !fs.existsSync(`${S}/photo.hwt`); i++) await sleep(250);
+  expect(fs.existsSync(`${S}/photo.hwt`) && await js(`document.querySelector('#toast').textContent.startsWith('Saved photo.hwt') && Gallery.isOpen()`), 'gallery Export downloads the face');
+  await js(`document.querySelector('#gEdit').click()`); await sleep(800);
+  expect(await js(`!Gallery.isOpen() && els.some((e) => e.kind === 'number') && sane()`), 'gallery face opens in the editor');
+  await js('selection.clear(); refresh()'); await shot('gallery-3-editor');
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await js(`document.querySelector('#galleryOpen').click()`); await sleep(500);
+  expect(await js(`(()=>{ const g = document.querySelector('#gallery'); return g.scrollWidth <= 390 && document.querySelector('#gView').getBoundingClientRect().height >= 300; })()`), 'gallery fits a phone');
+  await shot('gallery-4-phone'); await js(`document.querySelector('#gallery').scrollTop = 9999`); await sleep(300); await shot('gallery-5-phone-bottom');
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await js(`document.querySelector('#gallery').scrollTop = 0`); await sleep(300);
+  {
+    await js(`document.querySelector('[data-place="bottom"]').click()`);
+    const p = await spotOn(97, 40), q = await spotOn(97, 120);
+    const zoom = await js('Gallery.crop.zoom');
+    const touches = (type, spread) => send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: p.x, y: p.y - spread, id: 1 }, { x: q.x, y: q.y + spread, id: 2 }] });
+    await touches('touchStart', 0); for (let i = 1; i <= 6; i++) await touches('touchMove', i * 12); await touches('touchEnd'); await sleep(300);
+    expect(await js(`Gallery.crop.zoom > ${zoom} * 1.2`), 'two fingers zoom the picture');
+    await js(`document.querySelector('[data-place="middle"]').click()`);
+    const size = await js('Gallery.size()'), z = await js('Gallery.crop.zoom'), b = await js('({ ...Gallery.arrange().box })');
+    const a = await spotOn(b.x + 30, b.y + b.h / 2), c = await spotOn(b.x + b.w - 30, b.y + b.h / 2);
+    const squeeze = (type, by) => send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: a.x + by, y: a.y, id: 1 }, { x: c.x - by, y: c.y, id: 2 }] });
+    await squeeze('touchStart', 0); for (let i = 1; i <= 6; i++) await squeeze('touchMove', i * 4); await squeeze('touchEnd'); await sleep(300); await js('Gallery.ready()');
+    expect(await js(`Gallery.size() < ${size} * 0.85 && Gallery.crop.zoom === ${z}`), 'pinching the clock resizes it');
+    // two fingers on the editor canvas
+    await js(`Gallery.close(); window.scrollTo(0, 0); zoomFit()`); await sleep(400);
+    const r = await js(`(()=>{ const r = canvas.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, z: view.zoom, n: undoStack.length, at: els.map((e) => e.x + ',' + e.y).join() }; })()`);
+    const spread = (type, by) => send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: r.x, y: r.y - 50 - by, id: 1 }, { x: r.x, y: r.y + 50 + by, id: 2 }] });
+    await spread('touchStart', 0); for (let i = 1; i <= 6; i++) await spread('touchMove', i * 10); await spread('touchEnd'); await sleep(300);
+    expect(await js(`view.zoom > ${r.z} * 1.5 && undoStack.length === ${r.n} && els.map((e) => e.x + ',' + e.y).join() === '${r.at}' && !drag`), 'two fingers zoom the editor without moving anything');
   }
   expect(problems.length === 0, 'no console errors ' + problems.join(' | '));
 } catch (e) { console.error(e); process.exitCode = 1; }

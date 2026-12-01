@@ -1,5 +1,6 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
+:root { color-scheme: dark; }
 html, body { height: 100%; overflow: hidden; background: #1e1e1e; color: #e6e6e6; font: 12px/1.4 Inter, system-ui, sans-serif; }
 body { display: flex; flex-direction: column; }
 header { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px; background: #2c2c2c; border-bottom: 1px solid #444; flex: none; }
@@ -44,7 +45,7 @@ h3 { font-size: 11px; font-weight: 600; margin-bottom: 8px; }
 #canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 #empty { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; }
 #help { position: absolute; left: 12px; right: 12px; bottom: 8px; color: #777; font-size: 11px; text-align: center; pointer-events: none; }
-#toast { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); background: #111; border: 1px solid #555; border-radius: 6px; padding: 8px 14px; max-width: 80%; }
+#toast { position: fixed; z-index: 10; left: 50%; top: 56px; transform: translateX(-50%); background: #111; border: 1px solid #555; border-radius: 6px; padding: 8px 14px; width: max-content; max-width: 90%; pointer-events: none; }
 #toast.error { border-color: #ff5c5c; }
 .modes { display: flex; }
 .modes button { border-radius: 0; }
@@ -58,3 +59,46 @@ button.danger:hover:not(:disabled) { background: #7a2e2e; border-color: #ff5c5c;
 .meter { height: 6px; background: #1e1e1e; border-radius: 3px; overflow: hidden; }
 .meter div { height: 100%; background: #35d07f; }
 .meter.over div { background: #ff5c5c; }
+/* gallery face: a simple screen on top of the editor */
+#gallery { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; background: #1e1e1e; }
+.gBar { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; background: #2c2c2c; border-bottom: 1px solid #444; flex: none; }
+.gMain { flex: 1; display: flex; min-height: 0; }
+.gStage { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+#gView { flex: 1; width: 100%; min-height: 0; touch-action: none; }
+#gHint { text-align: center; padding: 0 12px 8px; }
+.gSide { width: 300px; flex: none; overflow-y: auto; background: #2c2c2c; border-left: 1px solid #444; }
+.slider { display: flex; align-items: center; gap: 6px; }
+.slider span { color: #999; flex: none; width: 62px; }
+.slider input { flex: 1; width: 100%; padding: 0; accent-color: #0d99ff; background: none; border: 0; }
+.slider input:disabled { opacity: .3; }
+.slider button { flex: none; width: 30px; padding: 0; }
+.slider output { flex: none; width: 34px; text-align: right; color: #999; }
+.gSide input[type=checkbox] + span { color: inherit; }
+/* touch screens have no hover, so the lock and eye buttons stay visible */
+@media (hover: none) { .layer button { opacity: .7; } .layer { height: 36px; } }
+/* phones and narrow windows: one column, canvas first, the page scrolls */
+@media (max-width: 760px) {
+  html, body { overflow: auto; }
+  body { display: block; height: auto; }
+  header { flex-wrap: wrap; height: auto; padding: 8px 16px; }
+  header strong { flex-basis: 100%; }
+  .spacer { display: none; }
+  button, input, select { height: 34px; }
+  input[type=checkbox] { height: 18px; width: 18px; }
+  #title { flex: 1 1 120px; width: auto; }
+  #new { max-width: 100%; }
+  main { flex-direction: column; }
+  #stage { order: -1; flex: none; height: 68vh; min-height: 360px; border-bottom: 1px solid #444; }
+  #layers, #inspector { width: 100%; border: 0; border-bottom: 1px solid #444; overflow: visible; }
+  #layers h3, .add, .layer { padding-left: 16px; padding-right: 16px; }
+  .layer.child { padding-left: 34px; }
+  .panel { padding-left: 16px; padding-right: 16px; }
+  #help { display: none; }
+  #gallery { overflow-y: auto; display: block; }
+  .gBar { padding: 8px 16px; }
+  .gMain { display: block; }
+  #gView { flex: none; height: 56vh; min-height: 300px; display: block; }
+  .gSide { width: 100%; border: 0; border-top: 1px solid #444; overflow: visible; }
+  .gSide .row { flex-wrap: wrap; }
+}
+

@@ -31,14 +31,17 @@ async function checkOfficial(file) {
   const els = HW.readElements(face.layout, face.images, face.screen);
   assert(!els.some((e) => e.kind === 'other'), `${path.basename(file)} has elements the editor does not understand`);
   let layers = 0;
-  for (const el of els.filter((e) => e.kind !== 'widget')) {
+  // the 466 watch's export stores a few optional settings we leave out on pictures, bars and arcs
+  const comparable = (e) => e.kind !== 'widget' && !(face.xmlFace && ['image', 'bar', 'arc'].includes(e.kind));
+  for (const el of els.filter(comparable)) {
     const original = nodeAt(face.layout, el.path);
     const index = field(original, 1)[0].val;
     assert.deepStrictEqual(bytes(HW.makeLayer(index, specOf(el, original))), bytes(original), `${el.name} ${el.id}`);
     layers++;
   }
   ok(`${path.basename(file)}: ${layers} layers rebuilt byte for byte like Theme Studio`);
-  for (const w of els.filter((e) => e.kind === 'widget')) {
+  if (face.xmlFace) ok(`${path.basename(file)}: Theme Studio’s XML reproduced from the binary (checked on opening)`);
+  for (const w of els.filter((e) => e.kind === 'widget' && !face.xmlFace)) {
     const original = nodeAt(face.layout, w.path);
     const children = els.filter((e) => e.parent === w.id);
     const made = HW.makeContainer(field(original, 1)[0].val, {
@@ -109,6 +112,26 @@ async function checkFile(file) {
   else assert.strictEqual(xml, bytes(face.entries.find((e) => e.name === 'description.xml').data).toString());
   ok('the version number follows the screen’s rule for AOD faces');
 
+  if (face.xmlFace) { // reopening already proved the new XML matches the binary; the PNG files must match too
+    const inner = await HW.readZip(saved.entries.find((e) => e.name === 'com.huawei.watchface').data);
+    const pngs = inner.filter((e) => e.name.endsWith('.png'));
+    assert.strictEqual(pngs.length, saved.images.length);
+    for (const [i, im] of saved.images.entries()) {
+      const file_ = pngs.find((e) => e.name.endsWith(`A100_${String(i + 1).padStart(3, '0')}.png`)).data;
+      const head = bytes(file_);
+      assert(head.readUInt32BE(16) === im.w && head.readUInt32BE(20) === im.h, `picture ${i + 1} size`);
+      if (i === images.length - 1 || images[i] !== face.images[i]) {
+        const rows = require('zlib').inflateSync(head.subarray(41, 41 + head.readUInt32BE(33)));
+        const rgba = Buffer.concat(Array.from({ length: im.h }, (_, y) => rows.subarray(y * (im.w * 4 + 1) + 1, (y + 1) * (im.w * 4 + 1))));
+        assert.deepStrictEqual(rgba, bytes(HW.toRGBA(im)), `picture ${i + 1} pixels`);
+      }
+    }
+    const renamed = await HW.openHwt(await HW.saveHwt(face, 'New name'));
+    const info = (await HW.readZip(renamed.entries.find((e) => e.name === 'com.huawei.watchface').data)).find((e) => e.name.endsWith('watch_face_info.xml'));
+    assert(bytes(info.data).toString().includes('<title>New name</title>'));
+    ok('XML layout and PNG pictures are rewritten with the binary');
+  }
+
   // repointing a digit element's pictures
   const digit = now.find((e) => e.kind === 'digit');
   const repointed = HW.readElements(HW.setPictures(layout, digit.bodyPath, digit.digits.map(() => pic)), images);
@@ -159,6 +182,12 @@ async function checkFile(file) {
     if (!fs.existsSync(file)) continue;
     try { await checkOfficial(file); } catch (e) { if (/XML format/.test(e.message)) console.log('--', name, 'uses the XML format (not supported)'); else throw e; }
   }
+  const { createHash, randomBytes } = require('crypto');
+  for (const size of [...Array(200).keys(), 4096, 100003, 1048576]) {
+    const data = new Uint8Array(randomBytes(size));
+    assert.strictEqual(Buffer.from(HW.sha256Plain(data)).toString('hex'), createHash('sha256').update(data).digest('hex'), `size ${size}`);
+  }
+  ok('our own SHA-256 matches the system one');
   const blank = await HW.newFace('Blank');
   assert.deepStrictEqual(HW.readElements(blank.layout, blank.images).map((e) => e.name), ['Background']);
   assert.strictEqual(blank.title, 'Blank'); ok('a new blank face opens');

@@ -1,0 +1,463 @@
+'use strict';
+// Gallery face, the simple way: your picture cropped to the screen, with date, clock and one value on top.
+// It builds an ordinary face, so exporting works as everywhere else and it can still be opened in the editor.
+const Gallery = (() => {
+  const root = $('#gallery'), view = $('#gView'), out = view.getContext('2d');
+  const small = document.createElement('canvas'); // the face at the device's real size
+  const NAMES = { 'sans-serif': 'Sans', serif: 'Serif', monospace: 'Mono', cursive: 'Handwriting', 'system-ui': 'System' };
+  const PLACES = { 0: 5, 1: 4, 2: 3, 9: 3 }, TAP = { 0: 10, 2: 11, 9: 17 };
+  // place: 'top', 'middle', 'bottom' or '' once moved by hand; then cx, cy (the block's centre, 0 to 1) count
+  const opt = { code: 'HWHD07', font: 'sans-serif', weight: '700', color: '#ffffff', date: true, stacked: false, widget: '9', size: 1, place: 'middle', cx: 0.5, cy: 0.5 };
+  const SMALLEST = 0.4;
+  const crop = { zoom: 1, x: 0.5, y: 0.5 }; // x, y: the point of the picture in the middle of the screen, 0 to 1
+  const fingers = new Map();
+  let photo = null, art = null, version = 0, made = null, move = null, shownAt = null, building = Promise.resolve();
+
+  const dims = () => HW.SCREENS[opt.code];
+  const grow = () => { const { w, h } = dims(); return Math.max(1, Math.sqrt((w / 194) * (h / 368))); };
+
+  // ---------- the picture ----------
+  function framing() {
+    const { w, h } = dims();
+    const s = Math.max(w / photo.width, h / photo.height) * crop.zoom;
+    const vw = w / s, vh = h / s;
+    const cx = clamp(crop.x * photo.width, vw / 2, photo.width - vw / 2), cy = clamp(crop.y * photo.height, vh / 2, photo.height - vh / 2);
+    return { s, cx, cy, vw, vh };
+  }
+  function drawPhoto(g) {
+    const { w, h } = dims();
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, w, h);
+    if (!photo) return;
+    const f = framing();
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(photo, f.cx - f.vw / 2, f.cy - f.vh / 2, f.vw, f.vh, 0, 0, w, h);
+  }
+  const keepCrop = (cx, cy) => { crop.x = cx / photo.width; crop.y = cy / photo.height; const f = framing(); crop.x = f.cx / photo.width; crop.y = f.cy / photo.height; };
+  function pan(dx, dy) { const f = framing(); keepCrop(f.cx - dx / f.s, f.cy - dy / f.s); }
+  // zoom while the point (x, y) of the screen stays on the same spot of the picture
+  function zoomTo(zoom, x = dims().w / 2, y = dims().h / 2) {
+    if (!photo) return;
+    const { w, h } = dims(), a = framing();
+    const ix = a.cx + (x - w / 2) / a.s, iy = a.cy + (y - h / 2) / a.s;
+    crop.zoom = clamp(zoom, 1, 5);
+    const b = framing();
+    keepCrop(ix - (x - w / 2) / b.s, iy - (y - h / 2) / b.s);
+    draw();
+  }
+
+  // ---------- lettering ----------
+  // Pictures of these labels, all at one size, as large as fits maxW x maxH.
+  // All pictures are equally wide, so align says which side narrow labels stick to.
+  async function lettering(labels, maxW, maxH, align) {
+    const { font, weight, color } = opt;
+    const spec = (size) => `${weight} ${size}px ${fontCss(font)}`;
+    await document.fonts.load(spec(100), labels.join(''));
+    const c = document.createElement('canvas');
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.font = spec(100);
+    const m = labels.map((t) => g.measureText(t));
+    const wide = Math.max(...m.map((t) => t.actualBoundingBoxLeft + t.actualBoundingBoxRight));
+    const up = Math.max(...m.map((t) => t.actualBoundingBoxAscent)), down = Math.max(...m.map((t) => t.actualBoundingBoxDescent));
+    const k = Math.min(maxW / wide, maxH / (up + down));
+    c.width = Math.ceil(wide * k) + 2; c.height = Math.ceil((up + down) * k) + 2;
+    return labels.map((label) => {
+      g.clearRect(0, 0, c.width, c.height);
+      g.font = spec(100 * k); g.fillStyle = color;
+      const t = g.measureText(label);
+      const spare = c.width - t.actualBoundingBoxLeft - t.actualBoundingBoxRight;
+      const left = align === 'left' ? 1 : align === 'right' ? spare - 1 : spare / 2;
+      g.fillText(label, left + t.actualBoundingBoxLeft, 1 + up * k);
+      return HW.fromRGBA(HW.ARGB8888, c.width, c.height, g.getImageData(0, 0, c.width, c.height).data);
+    });
+  }
+  // cut a colon to its dots and put them at the middle of the digits' height
+  function narrow(im, margin) {
+    const px = HW.toRGBA(im);
+    let x0 = im.w, x1 = -1, y0 = im.h, y1 = -1;
+    for (let y = 0; y < im.h; y++) for (let x = 0; x < im.w; x++) if (px[(y * im.w + x) * 4 + 3] > 40) {
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    }
+    if (x1 < 0) return im;
+    const w = x1 - x0 + 1 + 2 * margin, cut = new Uint8ClampedArray(w * im.h * 4), top = Math.round((im.h - (y1 - y0 + 1)) / 2);
+    for (let y = y0; y <= y1; y++) {
+      const from = (y * im.w + x0) * 4;
+      cut.set(px.subarray(from, from + (x1 - x0 + 1) * 4), ((top + y - y0) * w + margin) * 4);
+    }
+    return HW.fromRGBA(HW.ARGB8888, w, im.h, cut);
+  }
+  function icon(value, d) {
+    const c = document.createElement('canvas');
+    c.width = c.height = d;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.scale(d / 24, d / 24);
+    g.fillStyle = g.strokeStyle = opt.color;
+    g.beginPath();
+    if (value === 9) { // battery
+      g.lineWidth = 2; g.strokeRect(2, 7, 17, 10); g.fillRect(20, 10, 3, 4); g.fillRect(4.5, 9.5, 9, 5);
+    } else if (value === 2) { // heart
+      g.moveTo(12, 21); g.bezierCurveTo(-4, 11, 4, -1, 12, 7); g.bezierCurveTo(20, -1, 28, 11, 12, 21); g.fill();
+    } else if (value === 0) { // two footprints
+      for (const [x, y] of [[7.5, 9], [16.5, 6]]) {
+        g.beginPath(); g.ellipse(x, y, 3.2, 5.5, 0, 0, 2 * Math.PI); g.fill();
+        g.beginPath(); g.arc(x, y + 9, 2.4, 0, 2 * Math.PI); g.fill();
+      }
+    } else { // flame
+      g.moveTo(13, 1); g.bezierCurveTo(14, 8, 21, 9, 20, 16); g.bezierCurveTo(19, 25, 5, 25, 4, 16);
+      g.bezierCurveTo(4, 11, 8, 10, 9, 6); g.bezierCurveTo(11, 8, 11, 10, 12, 11); g.bezierCurveTo(14, 8, 14, 5, 13, 1); g.fill();
+    }
+    return HW.fromRGBA(HW.ARGB8888, d, d, g.getImageData(0, 0, d, d).data);
+  }
+  // All the pictures for one size k, with the choices they were made for.
+  async function pictures(k) {
+    const size = (n) => Math.max(1, Math.round(n * k));
+    const { date: withDate, widget, stacked } = opt;
+    const clock = await lettering([...'0123456789', ':'], size(36), size(60));
+    const set = { k, stacked, widget, time: clock.slice(0, 10), colon: narrow(clock[10], size(2)) };
+    if (withDate) {
+      set.week = await lettering(WEEK, size(50), size(18), 'right');
+      // the two date digits lean towards each other; same height as the weekday
+      const date = (align) => lettering([...'0123456789'], size(40), Math.max(1, set.week[0].h - 2), align);
+      set.tens = (await date('right')).slice(0, 4);
+      set.ones = await date('left');
+    }
+    if (widget !== '') {
+      set.number = await lettering([...'0123456789', '-'], size(17), size(24));
+      set.icon = icon(Number(widget), size(22));
+    }
+    return set;
+  }
+  // The pictures at the chosen size, or smaller if the block would not fit the screen.
+  async function fitted() {
+    const { w, h, round } = dims();
+    // how many times bigger the block could be: clear of a band's rounded corners, inside a round screen's circle
+    const spare = (set) => {
+      const { box: b, items } = arrange(set);
+      if (!round) return Math.min(w / b.w, (0.93 * h) / b.h);
+      const far = Math.max(...items.flatMap((i) => [i.x, i.x + i.w].flatMap((x) => [i.y, i.y + i.h].map((y) => Math.hypot(x - b.x - b.w / 2, y - b.y - b.h / 2)))));
+      return (0.97 * Math.min(w, h)) / 2 / far;
+    };
+    let set = await pictures(grow() * opt.size);
+    for (let i = 0; i < 4 && spare(set) < 1; i++) set = await pictures(set.k * spare(set) * 0.995);
+    set.largest = clamp((set.k * spare(set)) / grow(), SMALLEST, 3);
+    return set;
+  }
+
+  // ---------- arranging ----------
+  // Every element with its place on the screen, and the box around the whole block.
+  function arrange(set = art) {
+    const gap = (n) => Math.round(n * set.k), { w: sw, h: sh, round } = dims(), rows = [];
+    const digit = (source, list) => ({ kind: 'digit', source, list, w: list[0].w, h: list[0].h });
+    const still = (im) => ({ kind: 'image', list: [im], w: im.w, h: im.h });
+    if (set.week) rows.push({ gap: 0, items: [digit(52, set.week), { w: gap(5) }, digit(70, set.tens), { w: gap(1) }, digit(71, set.ones)] });
+    const t = set.time, hours = [digit(59, t.slice(0, 3)), digit(60, t)], minutes = [digit(61, t.slice(0, 6)), digit(62, t)];
+    if (set.stacked) rows.push({ gap: gap(8), items: hours }, { gap: gap(6), items: minutes });
+    else rows.push({ gap: gap(8), items: [...hours, still(set.colon), ...minutes] });
+    if (set.number) {
+      const source = Number(set.widget), places = PLACES[source];
+      rows.push({ gap: gap(12), items: [still(set.icon)] });
+      rows.push({ gap: gap(4), items: [{ kind: 'number', source, list: set.number, w: places * set.number[0].w, h: set.number[0].h, widget: true }] });
+    }
+    rows[0].gap = 0;
+    for (const r of rows) { r.w = r.items.reduce((n, i) => n + i.w, 0); r.h = Math.max(...r.items.map((i) => i.h || 0)); }
+    const bw = Math.max(...rows.map((r) => r.w)), bh = rows.reduce((n, r) => n + r.gap + r.h, 0);
+    // top and bottom keep a margin (wider on round screens) as long as the block leaves room for it
+    const margin = Math.min(Math.round(sh * (round ? 0.12 : 0.05)), Math.max(0, Math.floor((sh - bh) / 2)));
+    const x = clamp(Math.round((opt.place ? 0.5 : opt.cx) * sw - bw / 2), 0, sw - bw);
+    const wanted = { top: margin, middle: Math.round((sh - bh) / 2), bottom: sh - bh - margin }[opt.place];
+    const y = clamp(wanted ?? Math.round(opt.cy * sh - bh / 2), 0, sh - bh);
+    const items = [];
+    let top = y;
+    for (const r of rows) {
+      top += r.gap;
+      let left = x + Math.round((bw - r.w) / 2);
+      for (const i of r.items) { if (i.kind) items.push({ ...i, x: left, y: top }); left += i.w; }
+      top += r.h;
+    }
+    return { items, box: { x, y, w: bw, h: bh }, freeX: Math.max(0, sw - bw), freeY: Math.max(0, sh - bh) };
+  }
+
+  // ---------- moving and sizing ----------
+  // put the block's top left corner here
+  function moveBlock(x, y) {
+    if (!art) return;
+    const { w, h } = dims(), a = arrange();
+    x = clamp(x, 0, a.freeX); y = clamp(y, 0, a.freeY);
+    if (Math.abs(x + a.box.w / 2 - w / 2) < 4) x = w / 2 - a.box.w / 2; // stick to the middle when close to it
+    opt.place = '';
+    opt.cx = (x + a.box.w / 2) / w; opt.cy = (y + a.box.h / 2) / h;
+    draw();
+  }
+  const nudge = (dx, dy) => { if (art) { const b = arrange().box; moveBlock(b.x + dx, b.y + dy); } };
+  // sideways only, keeping a top, middle or bottom placement
+  function slideX(x) {
+    const a = arrange();
+    if (opt.place) opt.cy = (a.box.y + a.box.h / 2) / dims().h;
+    moveBlock(x, a.box.y);
+  }
+  function resize(size) {
+    if (!art) return building;
+    opt.size = clamp(size, SMALLEST, art.largest);
+    $('#gSize').value = opt.size; showSize(opt.size);
+    return rebuild();
+  }
+  const currentSize = () => Math.min(opt.size, art.largest);
+  // move the picture so that its visible part starts this far across and down, 0 to 1
+  function slidePhoto(fx, fy) {
+    if (!photo) return;
+    const f = framing();
+    keepCrop(fx === null ? f.cx : f.vw / 2 + fx * (photo.width - f.vw), fy === null ? f.cy : f.vh / 2 + fy * (photo.height - f.vh));
+    draw();
+  }
+
+  // ---------- preview ----------
+  function drawFacePreview(g, layout) {
+    drawPhoto(g);
+    for (const i of layout.items) {
+      if (i.kind === 'image') g.drawImage(picture(i.list[0]), i.x, i.y);
+      else if (i.kind === 'digit') g.drawImage(picture(i.list[pictureNumber(i.source)] ?? i.list[0]), i.x, i.y);
+      else {
+        const chars = [...String(sample(i.source)).replace(/\D/g, '')].slice(0, PLACES[i.source]), cell = i.list[0].w;
+        let left = i.x + Math.round((i.w - chars.length * cell) / 2);
+        for (const c of chars) { g.drawImage(picture(i.list[Number(c)]), left, i.y); left += cell; }
+      }
+    }
+  }
+  const showSize = (size) => { $('#gSizeText').textContent = `${Math.round(size * 100)}%`; };
+  // set a slider from the face, greyed out when there is nowhere to move
+  function slider(id, value, max) {
+    const e = $(id);
+    e.disabled = !(max > 0.5);
+    e.max = Math.max(1, max); e.value = value;
+  }
+  function sliders(layout) {
+    slider('#gX', layout.box.x, layout.freeX);
+    slider('#gY', layout.box.y, layout.freeY);
+    const f = photo && framing(), across = f ? photo.width - f.vw : 0, down = f ? photo.height - f.vh : 0;
+    slider('#gPX', across > 0.5 ? ((f.cx - f.vw / 2) / across) * 1000 : 500, across > 0.5 ? 1000 : 0);
+    slider('#gPY', down > 0.5 ? ((f.cy - f.vh / 2) / down) * 1000 : 500, down > 0.5 ? 1000 : 0);
+    $('#gZoom').value = crop.zoom;
+    for (const b of root.querySelectorAll('[data-place]')) b.classList.toggle('on', b.dataset.place === opt.place);
+  }
+  const touchScreen = matchMedia('(pointer: coarse)');
+  function draw() {
+    if (root.hidden || !art) return;
+    const { w, h, round } = dims(), box = view.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    view.width = Math.round(box.width * dpr); view.height = Math.round(box.height * dpr);
+    const z = Math.max(0.1, Math.min((box.width - 24) / w, (box.height - 24) / h));
+    shownAt = { z, x: (box.width - w * z) / 2, y: (box.height - h * z) / 2 };
+    small.width = w; small.height = h;
+    const layout = arrange();
+    drawFacePreview(small.getContext('2d'), layout);
+    out.setTransform(dpr, 0, 0, dpr, 0, 0);
+    out.save();
+    out.translate(shownAt.x, shownAt.y); out.scale(z, z);
+    out.beginPath();
+    if (round) out.arc(w / 2, h / 2, Math.min(w, h) / 2, 0, 2 * Math.PI); else out.roundRect(0, 0, w, h, Math.min(w, h) * 0.12);
+    out.clip();
+    out.drawImage(small, 0, 0);
+    out.restore();
+    out.strokeStyle = '#666'; out.lineWidth = 1;
+    out.beginPath();
+    if (round) out.arc(shownAt.x + (w * z) / 2, shownAt.y + (h * z) / 2, (Math.min(w, h) * z) / 2, 0, 2 * Math.PI);
+    else out.roundRect(shownAt.x, shownAt.y, w * z, h * z, Math.min(w, h) * z * 0.12);
+    out.stroke();
+    // the block's outline and its resize corner are drawn for the preview only
+    const b = layout.box, left = shownAt.x + b.x * z, top = shownAt.y + b.y * z;
+    const busy = move && ['block', 'size', 'pinchSize'].includes(move.what);
+    out.strokeStyle = busy ? '#0d99ff' : '#0d99ffaa'; out.lineWidth = busy ? 2 : 1; out.setLineDash([5, 4]);
+    out.strokeRect(left, top, b.w * z, b.h * z);
+    out.setLineDash([]);
+    out.fillStyle = '#fff'; out.strokeStyle = '#0d99ff'; out.lineWidth = 2;
+    out.fillRect(left + b.w * z - 6, top + b.h * z - 6, 12, 12); out.strokeRect(left + b.w * z - 6, top + b.h * z - 6, 12, 12);
+    sliders(layout);
+    $('#gHint').textContent = !photo ? (touchScreen.matches ? 'Tap here to choose a picture.' : 'Click here to choose a picture, or drop one in.')
+      : touchScreen.matches ? 'Drag the picture or the clock. Pinch the picture to zoom, pinch the clock to resize it.'
+        : 'Drag the picture or the clock. Scroll to zoom the picture; scroll over the clock, or pull its corner, to resize it.';
+  }
+  // redraw the lettering after a change of font, colour, size or contents (one at a time, newest wins)
+  function rebuild() {
+    const mine = ++version;
+    building = building.then(async () => {
+      if (mine !== version) return;
+      art = await fitted();
+      if (mine !== version) return;
+      $('#gSize').max = art.largest; $('#gSize').value = currentSize(); showSize(currentSize());
+      draw();
+    }).catch((e) => toast('Could not draw the lettering: ' + e.message, true));
+    return building;
+  }
+
+  // ---------- making the face ----------
+  async function create() {
+    if (!photo) { toast('Choose a picture first.', true); return false; }
+    if (doc !== made && !discardOk()) return false; // something else is open in the editor, with changes
+    await rebuild();
+    const name = $('#gName').value.trim() || 'My photo';
+    load(await HW.newFace(name, opt.code));
+    const images = doc.images.slice();
+    let layout = doc.layout;
+    const { w, h, aod: hasScreenAod } = dims();
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    drawPhoto(g);
+    images[1] = HW.fromRGBA(images[1].fmt, w, h, g.getImageData(0, 0, w, h).data, true); // picture 2 is the background
+    const numbers = new Map(); // each picture is stored once, however many elements use it
+    const ref = (im) => { if (!numbers.has(im)) numbers.set(im, images.push(im) - 1); return numbers.get(im); };
+    const ambient = hasScreenAod ? 0 : undefined;
+    const { items } = arrange();
+    const spec = (i) => {
+      const at = { kind: i.kind, x: i.x, y: i.y, ambient };
+      if (i.kind === 'image') return { ...at, image: ref(i.list[0]) };
+      if (i.kind === 'digit') return { ...at, source: i.source, digits: i.list.map(ref) };
+      const dash = ref(i.list[10]);
+      return { ...at, source: i.source, digits: i.list.slice(0, 10).map(ref), defaults: [dash, dash], align: 1 };
+    };
+    for (const i of items.filter((v) => !v.widget)) layout = HW.addLayer(layout, i.source === 52 || i.source >= 70 ? 2 : 1, spec(i)).layout;
+    const inWidget = items.filter((v) => v.widget);
+    if (inWidget.length) {
+      const x = Math.min(...inWidget.map((i) => i.x)), y = Math.min(...inWidget.map((i) => i.y));
+      const rect = { x, y, w: Math.max(...inWidget.map((i) => i.x + i.w)) - x, h: Math.max(...inWidget.map((i) => i.y + i.h)) - y };
+      const blank = ref({ fmt: HW.ARGB8888, w: rect.w, h: rect.h, raw: new Uint8Array(rect.w * rect.h * 4) });
+      layout = HW.addWidget(layout, { rect, layers: inWidget.map(spec), preview: blank, tapApp: TAP[opt.widget] }).layout;
+    }
+    setDoc({ ...doc, images, layout });
+    made = doc;
+    return true;
+  }
+
+  // ---------- controls ----------
+  function fontMenu() {
+    $('#gFont').replaceChildren(...fonts.map((f) => h('option', { value: f }, NAMES[f] || f)));
+    $('#gFont').value = opt.font;
+  }
+  function open() { root.hidden = false; fontMenu(); if (art) draw(); else rebuild(); }
+  function close() { root.hidden = true; refresh(); }
+  async function choose(file) {
+    try {
+      const bmp = await createImageBitmap(file);
+      photo = bmp;
+      Object.assign(crop, { zoom: 1, x: 0.5, y: 0.5 });
+      for (const e of root.querySelectorAll('.needsPhoto')) e.disabled = false;
+      $('#gName').value = file.name.replace(/\.[^.]+$/, '').slice(0, 30);
+      $('#gExport').disabled = $('#gEdit').disabled = false;
+      draw();
+    } catch (e) { toast('Could not read that picture. Use a JPG or PNG. ' + e.message, true); }
+  }
+
+  for (const [code, sc] of Object.entries(HW.SCREENS).sort((a, b) => (b[0] === 'HWHD07') - (a[0] === 'HWHD07'))) {
+    if (!sc.xml && !sc.untested) $('#gDevice').append(h('option', { value: code }, `${sc.name} (${sc.w}×${sc.h})`));
+  }
+  $('#galleryOpen').onclick = $('#galleryBig').onclick = open;
+  $('#gClose').onclick = close;
+  $('#gChoose').onclick = () => $('#gFile').click();
+  $('#gFile').onchange = (e) => { if (e.target.files[0]) choose(e.target.files[0]); e.target.value = ''; };
+  $('#gZoom').oninput = (e) => zoomTo(Number(e.target.value));
+  $('#gPX').oninput = (e) => slidePhoto(e.target.value / 1000, null);
+  $('#gPY').oninput = (e) => slidePhoto(null, e.target.value / 1000);
+  $('#gSize').oninput = (e) => resize(Number(e.target.value));
+  $('#gX').oninput = (e) => slideX(Number(e.target.value));
+  $('#gY').oninput = (e) => { if (art) moveBlock(arrange().box.x, Number(e.target.value)); };
+  $('#gSmaller').onclick = () => art && resize(currentSize() - 0.05);
+  $('#gBigger').onclick = () => art && resize(currentSize() + 0.05);
+  $('#gZoomOut').onclick = () => zoomTo(crop.zoom - 0.1);
+  $('#gZoomIn').onclick = () => zoomTo(crop.zoom + 0.1);
+  for (const [id, key] of [['#gDevice', 'code'], ['#gFont', 'font'], ['#gWeight', 'weight'], ['#gColour', 'color'], ['#gWidget', 'widget']]) {
+    $(id).onchange = (e) => { opt[key] = e.target.value; rebuild(); };
+  }
+  $('#gDate').onchange = (e) => { opt.date = e.target.checked; rebuild(); };
+  $('#gStacked').onchange = (e) => { opt.stacked = e.target.checked; rebuild(); };
+  $('#gFontLoad').onclick = () => $('#gFontFile').click();
+  $('#gFontFile').onchange = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try { opt.font = await addFontFile(file); fontMenu(); rebuild(); } catch (err) { toast('Could not load that font: ' + err.message, true); }
+  };
+  for (const b of root.querySelectorAll('[data-place]')) b.onclick = () => { opt.place = b.dataset.place; draw(); };
+  $('#gExport').onclick = async () => { try { if (await create()) await exportFile(); } catch (e) { toast('Export failed: ' + e.message, true); } };
+  $('#gEdit').onclick = async () => { try { if (await create()) close(); } catch (e) { toast('Could not open it: ' + e.message, true); } };
+  // arrows move the clock, + and - resize it (sliders and menus keep their own keys)
+  function key(e) {
+    if (!art || e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input, select')) return;
+    const step = e.shiftKey ? 10 : 1;
+    const by = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (by) nudge(...by);
+    else if (e.key === '+' || e.key === '=') resize(currentSize() + 0.05);
+    else if (e.key === '-') resize(currentSize() - 0.05);
+    else return;
+    e.preventDefault();
+  }
+
+  // Mouse or one finger: drag the clock, its corner or the picture. Two fingers: pinch the clock or the picture.
+  const point = (ev) => { const r = view.getBoundingClientRect(); return { x: (ev.clientX - r.left - shownAt.x) / shownAt.z, y: (ev.clientY - r.top - shownAt.y) / shownAt.z }; };
+  // what is at this point of the screen: the resize corner, the block or the picture
+  function under(p, finger) {
+    const b = arrange().box, pad = 6;
+    if (Math.hypot(p.x - b.x - b.w, p.y - b.y - b.h) * shownAt.z < (finger ? 24 : 12)) return 'size';
+    return p.x >= b.x - pad && p.x <= b.x + b.w + pad && p.y >= b.y - pad && p.y <= b.y + b.h + pad ? 'block' : 'photo';
+  }
+  const cursor = (what) => { view.style.cursor = !photo && what === 'photo' ? 'pointer' : { size: 'nwse-resize', block: 'move', photo: move ? 'grabbing' : 'grab' }[what] || 'default'; };
+  let wantsPicture = false; // pressed on the empty preview
+  view.addEventListener('pointerdown', (ev) => {
+    if (!art || !shownAt || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+    view.setPointerCapture(ev.pointerId);
+    const p = point(ev);
+    fingers.set(ev.pointerId, p);
+    if (fingers.size === 1) {
+      const what = under(p, ev.pointerType === 'touch'), b = arrange().box;
+      const centre = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+      move = { what, from: p, box: b, centre, far: Math.max(1, Math.hypot(p.x - centre.x, p.y - centre.y)), size: currentSize() };
+      wantsPicture = !photo && what === 'photo';
+      cursor(what);
+    } else {
+      const [a, b] = [...fingers.values()];
+      move = { what: under({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }) === 'photo' ? 'pinch' : 'pinchSize' };
+      wantsPicture = false;
+    }
+    draw();
+  });
+  view.addEventListener('pointermove', (ev) => {
+    if (!art || !shownAt) return;
+    const before = fingers.get(ev.pointerId);
+    if (!before || !move) { if (!fingers.size) cursor(under(point(ev))); return; }
+    const p = point(ev);
+    fingers.set(ev.pointerId, p);
+    if ((move.what === 'pinch' || move.what === 'pinchSize') && fingers.size === 2) {
+      const other = [...fingers].find(([id]) => id !== ev.pointerId)[1];
+      const far = (a) => Math.hypot(a.x - other.x, a.y - other.y);
+      if (far(before) > 1) {
+        if (move.what === 'pinchSize') resize(currentSize() * (far(p) / far(before)));
+        else if (photo) {
+          pan((p.x - before.x) / 2, (p.y - before.y) / 2);
+          zoomTo(crop.zoom * (far(p) / far(before)), (p.x + other.x) / 2, (p.y + other.y) / 2);
+        }
+      }
+    } else if (move.what === 'photo' && photo) pan(p.x - before.x, p.y - before.y);
+    else if (move.what === 'block') moveBlock(move.box.x + p.x - move.from.x, move.box.y + p.y - move.from.y);
+    else if (move.what === 'size') resize(move.size * (Math.hypot(p.x - move.centre.x, p.y - move.centre.y) / move.far));
+    draw();
+  });
+  const lift = (ev) => {
+    if (!fingers.delete(ev.pointerId)) return;
+    // after a pinch, the finger that is left must be lifted before it drags anything
+    if (!fingers.size) move = null; else if (move) move = { what: 'rest' };
+    draw();
+  };
+  view.addEventListener('pointerup', lift);
+  view.addEventListener('pointercancel', lift);
+  view.addEventListener('click', () => { if (wantsPicture) $('#gFile').click(); wantsPicture = false; });
+  // mouse wheel, and pinching a touchpad (which browsers report as Ctrl + wheel)
+  view.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    if (!shownAt || !art) return;
+    const p = point(ev), most = ev.ctrlKey ? 25 : 60;
+    const factor = Math.exp(-clamp(ev.deltaY * (ev.deltaMode === 1 ? 30 : 1), -most, most) / (ev.ctrlKey ? 100 : 500));
+    if (under(p) === 'photo') zoomTo(crop.zoom * factor, p.x, p.y);
+    else resize(currentSize() * factor);
+  }, { passive: false });
+  new ResizeObserver(draw).observe(view);
+
+  return { open, close, choose, create, key, opt, crop, arrange, size: currentSize, largest: () => art.largest, ready: () => building, isOpen: () => !root.hidden };
+})();

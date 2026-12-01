@@ -6,14 +6,14 @@
   const RGB565 = 0xF565, ARGB8888 = 0x8888;
 
   // Screens, by the code in description.xml. Sizes and version numbers follow Huawei's distribution table
-  // and Theme Studio; "xml" screens use a different format; "untested" ones have no example here.
+  // and Theme Studio; "xml" faces also carry their layout as XML; "untested" ones have no example here.
   const SCREENS = {
     HWHD01: { w: 390, h: 390, round: true, name: 'Watch GT 2 (42 mm)', version: '3.5.1', thumb: [250, 250], cover: [960, 960], icon: [390, 390], fonts: 'gt390', font: 54 },
     HWHD02: { w: 454, h: 454, round: true, name: 'Watch GT 2 (46 mm), GT 2 Pro', version: '2.5.1', thumb: [250, 250], cover: [960, 960], icon: [390, 390], fonts: 'gt454', font: 149 },
     HWHD06: { w: 280, h: 456, name: 'Watch Fit, Watch D', version: '2.1.1', thumb: [157, 255], cover: [589, 960], icon: [239, 390], fonts: 'fit', font: 149, aod: { limit: 10, minor: 7 } },
     HWHD07: { w: 194, h: 368, name: 'Band 6–10, Watch Fit mini', version: '2.1.1', thumb: [126, 238], rgb565: true, cover: [506, 960], icon: [206, 390], fonts: 'band', font: 149, aod: { limit: 20, minor: 2 } },
     HWHD11: { w: 336, h: 480, name: 'Watch Fit 2', version: '2.1.1', thumb: [188, 269], cover: [672, 960], icon: [273, 390], fonts: 'fit2', font: 129, aod: { limit: 20 } },
-    HWHD09: { w: 466, h: 466, round: true, name: 'Watch GT 3/4, Watch 3/4', xml: true, aod: { limit: 20 } },
+    HWHD09: { w: 466, h: 466, round: true, name: 'Watch GT 3/4, Watch 3/4', version: '2.1.1', thumb: [250, 250], cover: [960, 960], icon: [390, 390], fonts: 'gt3', font: 149, xml: true, aod: { limit: 20 } },
     HWHD10: { w: 320, h: 360, name: 'Kids watch', xml: true },
     HWHD12: { w: 240, h: 240, name: 'Kids watch (small)', xml: true },
     HWHD13: { w: 408, h: 480, name: 'Watch Fit 3–5', untested: true, aod: { limit: 20 } },
@@ -33,12 +33,15 @@
   fontList('Russo One', [[163, 22], [164, 30]]);
   fontList('Janus', [...run(165, [18, 24, 34])]);
   fontList('HW Italic', [[57, 22]]);
+  fontList('Roboto', [[172, 36], [173, 38]]);
+  fontList('Roboto Condensed', [[174, 36]]);
   const FONT_SETS = {
     band: [127, 132, 134, 135, 146, 148, 149, 163, 164, 169],
     gt390: run(33, Array(25).fill(0)).map(([c]) => c),
     gt454: [134, 135, 136, 137, 138, 139, 140, 146, 147, 148, 149, 169, 150, 151, 152, 142, 143, 144, 145, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168],
     fit: [127, 129, 131, 133, 134, 135, 136, 138, 140, 142, 145, 146, 148, 149, 169, 151],
     fit2: [127, 129, 131, 139, 142, 145],
+    gt3: [146, 149, 172, 173, 134, 136, 174, 139],
   };
   const MAX_BYTES = 30e6;
   const enc = new TextEncoder(), dec = new TextDecoder();
@@ -546,14 +549,151 @@
     });
   }
 
+  // ---------- PNG (the XML-based faces keep their pictures as PNG files too) ----------
+  async function png(w, h, rgba) {
+    const rows = new Uint8Array((w * 4 + 1) * h);
+    for (let y = 0; y < h; y++) rows.set(rgba.subarray(y * w * 4, (y + 1) * w * 4), y * (w * 4 + 1) + 1);
+    const chunk = (type, data) => {
+      const out = new Uint8Array(data.length + 12), v = view(out);
+      v.setUint32(0, data.length); out.set(enc.encode(type), 4); out.set(data, 8);
+      v.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+      return out;
+    };
+    const head = new Uint8Array(13), v = view(head);
+    v.setUint32(0, w); v.setUint32(4, h); head.set([8, 6, 0, 0, 0], 8);
+    return concat([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10), chunk('IHDR', head), chunk('IDAT', await pipe(rows, new CompressionStream('deflate'))), chunk('IEND', new Uint8Array())]);
+  }
+
+  // ---------- watch_face_config.xml (466×466 watches) ----------
+  // Those faces hold the same layout twice: in watchface.bin and as XML with PNG files. We edit the binary
+  // and write the XML from it, and only accept faces whose XML we can reproduce exactly.
+  const XML_FONTS = { 146: [110, 20], 149: [110, 26], 172: [110, 36], 173: [110, 38], 134: [100, 20], 136: [100, 26], 174: [100, 36], 139: [100, 38] };
+  const XML_LABELS = ['background', 'time', 'date', 'widget'];
+  const pictureFile = (name) => `A100_${name}.png`;
+
+  function parseXml(text) {
+    const root = { tag: '', attrs: {}, children: [] }, open = [root];
+    for (const m of text.replace(/<\?[\s\S]*?\?>|<!--[\s\S]*?-->/g, '').matchAll(/<(\/?)([\w-]+)((?:\s+[\w-]+="[^"]*")*)\s*(\/?)>/g)) {
+      if (m[1]) { open.pop(); continue; }
+      const node = { tag: m[2], attrs: Object.fromEntries([...m[3].matchAll(/([\w-]+)="([^"]*)"/g)].map((a) => [a[1], a[2]])), children: [] };
+      check(open.length, 'damaged XML');
+      open[open.length - 1].children.push(node);
+      if (!m[4]) open.push(node);
+    }
+    return root;
+  }
+  // settings the binary does not store (track picture, line ends), remembered per picture
+  function xmlExtras(root) {
+    const extras = new Map();
+    (function scan(node) {
+      const a = node.attrs;
+      if (a.res_primary) extras.set(`${a.draw_type}:${a.res_primary}`, { res_secondary: a.res_secondary, line_cap: a.line_cap });
+      node.children.forEach(scan);
+    })(root);
+    return extras;
+  }
+
+  function writeXml(layout, extras = new Map()) {
+    const names = (buf, f) => all(buf, f).map((x) => pictureFile(dec.decode(x.data))).join(',');
+    const pair = (buf) => `${num(buf, 1)},${num(buf, 2)}`;
+    const box = (buf) => `${num(buf, 1)},${num(buf, 2)},${num(buf, 3)},${num(buf, 4)}`;
+    const align = (v) => ['left', 'center', 'right'][v];
+    const tag = (name, attrs, close) => `<${name} ${Object.entries(attrs).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}="${v}"`).join(' ')}${close ? '/' : ''}>`;
+    function layer(buf, index) {
+      const content = fields(buf).find((x) => x.w === 2 && x.f >= 3);
+      check(content, 'empty layer');
+      const f = content.f, b = content.data, a = { index, draw_type: '', ambient_mode: num(b, AMBIENT_FIELD[f]) };
+      if (f === BODY.text) {
+        const c = sub(b, 2), font = XML_FONTS[num(b, 3)];
+        check(font, `font ${num(b, 3)} has no XML name`);
+        const argb = [4, 1, 2, 3].map((k) => num(c, k).toString(16).padStart(2, '0')).join('').toUpperCase();
+        Object.assign(a, { draw_type: 'text', text_color: '#' + argb, text_font: font[0], text_size: font[1], text_align: align(num(b, 4)), value_type: num(b, 5), text_rect: box(sub(b, 1)) });
+      } else if (f === BODY.image) {
+        Object.assign(a, { draw_type: 'single_res', res_name: names(b, 1), res_position: pair(sub(b, 2)) });
+      } else if (f === BODY.digit) {
+        Object.assign(a, { draw_type: 'selected_res', value_type: num(b, 3), res_name: names(b, 1), res_position: pair(sub(b, 2)) });
+      } else if (f === BODY.number) {
+        const spare = all(b, 2).map((x) => pictureFile(dec.decode(x.data)));
+        Object.assign(a, { draw_type: 'combined_res', res_align: align(num(b, 4)), value_type: num(b, 5), res_name: names(b, 1),
+          res_invalid: spare.length > 1 ? spare[0] : undefined, res_default: spare[spare.length - 1], res_sign: str(b, 6) && pictureFile(str(b, 6)), res_position: pair(sub(b, 3)) });
+      } else if (f === BODY.hand) {
+        Object.assign(a, { draw_type: 'hand_res', value_type: num(b, 6), res_left: names(b, 1), rotate_start_angel: num(b, 4), rotate_end_angel: num(b, 5), rotate_point_hand: pair(sub(b, 3)), rotate_rect: box(sub(b, 2)) });
+      } else if (f === BODY.bar || f === BODY.arc) {
+        const type = f === BODY.bar ? 'line_res' : 'arc_res', primary = names(b, 1), more = extras.get(`${type}:${primary}`) || { line_cap: 'square' };
+        Object.assign(a, { draw_type: type, res_primary: primary, res_secondary: more.res_secondary });
+        if (f === BODY.bar) Object.assign(a, { value_type: num(b, 3), rect: box(sub(b, 2)), line_cap: more.line_cap });
+        else Object.assign(a, { radius: num(b, 4), line_width: num(b, 5), value_type: num(b, 8), version: 1, rect: box(sub(b, 2)), center_point: pair(sub(b, 3)), start_angle: num(b, 6), end_angle: num(b, 7), line_cap: more.line_cap });
+      } else throw new Error('an element type the editor cannot write as XML');
+      return tag('layer', a, true);
+    }
+    const lines = ['<?xml version="1.0" encoding="utf-8"?>', '<watchface>'];
+    for (const group of all(layout, 1)) {
+      const g = group.data, label = XML_LABELS[num(g, 1)];
+      check(label && !all(g, 7).length && !num(g, 2), 'selectable styles or complications cannot be written as XML');
+      lines.push('    ' + tag('element', { label, is_support_option: 'false', res_preview: str(g, 4) && pictureFile(str(g, 4)) }));
+      all(g, 5).forEach((l, i) => lines.push('        ' + layer(l.data, i + 1)));
+      all(g, 8).forEach((c, i) => {
+        const box5 = sub(c.data, 5), preview = str(c.data, 7);
+        lines.push('        ' + tag('container', { index: i + 1, data_type: all(c.data, 8).length ? num(c.data, 8) : undefined, res_preview: preview && pictureFile(preview), rect: box(box5), is_support_option: 'false' }));
+        all(c.data, 6).forEach((l, k) => lines.push('            ' + layer(l.data, k + 1)));
+        lines.push('        </container>');
+      });
+      lines.push('    </element>');
+    }
+    return lines.join('\n') + '\n</watchface>\n';
+  }
+  // where two XML layouts differ ('' when they mean the same)
+  function xmlDifference(a, b, where = 'watchface') {
+    if (a.tag !== b.tag) return `${where}: <${a.tag}> / <${b.tag}>`;
+    for (const k of new Set([...Object.keys(a.attrs), ...Object.keys(b.attrs)])) {
+      if (a.attrs[k] !== b.attrs[k]) return `${where}: ${k}="${a.attrs[k] ?? ''}" would become "${b.attrs[k] ?? ''}"`;
+    }
+    if (a.children.length !== b.children.length) return `${where}: ${a.children.length} entries would become ${b.children.length}`;
+    for (let i = 0; i < a.children.length; i++) {
+      const d = xmlDifference(a.children[i], b.children[i], `${where}/${a.children[i].tag}${i + 1}`);
+      if (d) return d;
+    }
+    return '';
+  }
+
   // ---------- whole .hwt ----------
+  // Browsers only offer crypto.subtle on https and localhost. Opened over plain http (say through a VPN
+  // address) we compute SHA-256 ourselves; the file hashes are checksums, not a security feature.
+  function sha256Plain(u8) {
+    const primes = [];
+    for (let n = 2; primes.length < 64; n++) if (primes.every((p) => n % p)) primes.push(n);
+    const fraction = (x) => ((x - Math.floor(x)) * 2 ** 32) >>> 0;
+    const K = primes.map((p) => fraction(Math.cbrt(p))), H = Uint32Array.from(primes.slice(0, 8), (p) => fraction(Math.sqrt(p)));
+    const total = Math.ceil((u8.length + 9) / 64) * 64, m = new Uint8Array(total), v = view(m);
+    m.set(u8); m[u8.length] = 128;
+    v.setUint32(total - 8, Math.floor(u8.length / 2 ** 29)); v.setUint32(total - 4, (u8.length * 8) >>> 0);
+    const W = new Uint32Array(64), rot = (x, n) => (x >>> n) | (x << (32 - n));
+    for (let o = 0; o < total; o += 64) {
+      for (let t = 0; t < 64; t++) {
+        W[t] = t < 16 ? v.getUint32(o + t * 4)
+          : W[t - 16] + (rot(W[t - 15], 7) ^ rot(W[t - 15], 18) ^ (W[t - 15] >>> 3)) + W[t - 7] + (rot(W[t - 2], 17) ^ rot(W[t - 2], 19) ^ (W[t - 2] >>> 10));
+      }
+      let [a, b, c, d, e, f, g, h] = H;
+      for (let t = 0; t < 64; t++) {
+        const t1 = (h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K[t] + W[t]) >>> 0;
+        const t2 = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      [a, b, c, d, e, f, g, h].forEach((x, i) => { H[i] += x; });
+    }
+    const out = new Uint8Array(32), ov = view(out);
+    H.forEach((x, i) => ov.setUint32(i * 4, x));
+    return out;
+  }
   async function sha256(u8) {
-    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', u8));
+    const h = globalThis.crypto?.subtle ? new Uint8Array(await crypto.subtle.digest('SHA-256', u8)) : sha256Plain(u8);
     return Array.from(h, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
   }
   const xmlEscape = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const xmlUnescape = (s) => s.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n))
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+
+  const retitle = (xml, title) => xml.replace(/<(title|title-cn)>[\s\S]*?<\/\1>/g, (_, tag) => `<${tag}>${xmlEscape(title)}</${tag}>`);
 
   async function openHwt(u8) {
     const entries = await readZip(u8);
@@ -563,13 +703,14 @@
     check(bin && xml, 'this zip is not a Huawei watchface (.hwt)');
     const text = dec.decode(xml);
     const code = /<screen>\s*([^<\s]+)\s*<\/screen>/.exec(text)?.[1] ?? '';
-    let inner = null;
+    let inner = null, config = null;
     if (bin[0] === 0x50 && bin[1] === 0x4B) {
       inner = await readZip(bin);
-      check(!inner.some((e) => e.name.endsWith('watch_face_config.xml')),
-        `this face uses the XML format of the larger watches (${SCREENS[code]?.name || code || 'unknown screen'}), which is not supported yet`);
+      config = inner.find((e) => e.name.endsWith('watch_face_config.xml'));
       bin = inner.find((e) => e.name === 'watchface.bin')?.data;
+      check(bin || !config, `this face is XML only (${SCREENS[code]?.name || code || 'unknown screen'}), which is not supported`);
       check(bin, 'watchface.bin is missing');
+      check(!config || !inner.some((e) => e.name === 'aod.bin'), 'this face has a separate aod.bin, which is not supported');
     }
     const title = xmlUnescape(/<title>([\s\S]*?)<\/title>/.exec(text)?.[1] ?? '');
     const parsed = parseBin(bin);
@@ -579,7 +720,14 @@
       check(used, `unknown screen type "${code}"`);
       screen = { w: used.w, h: used.h, name: code || 'Unknown screen', untested: true };
     }
-    return { entries, inner, title, originalBin: bin, screen: { code, ...screen }, ...parsed };
+    let xmlFace = null;
+    if (config) {
+      const original = parseXml(dec.decode(config.data)), extras = xmlExtras(original);
+      const difference = xmlDifference(original, parseXml(writeXml(parsed.layout, extras)));
+      check(!difference, `this face uses XML features the editor cannot write back (${difference})`);
+      xmlFace = { config: config.name, extras, images: parsed.images };
+    }
+    return { entries, inner, xmlFace, title, originalBin: bin, screen: { code, ...screen }, ...parsed };
   }
 
   // face = result of openHwt (possibly edited); previews = {name: bytes} to replace.
@@ -587,15 +735,25 @@
     const files = new Map(face.entries.map((e) => [e.name, e.data]));
     const changed = new Map();
     const bin = buildBin(face);
-    if (!sameBytes(bin, face.originalBin)) {
+    if (!sameBytes(bin, face.originalBin) || (face.xmlFace && title !== face.title)) {
       if (face.inner) {
-        changed.set('com.huawei.watchface', await writeZip(face.inner.map((e) => (e.name === 'watchface.bin' ? { name: e.name, data: bin } : e))));
+        const parts = new Map(face.inner.map((e) => [e.name, e.data]));
+        parts.set('watchface.bin', bin);
+        if (face.xmlFace) { // bring the XML and the PNG files in line with the binary
+          const folder = face.xmlFace.config.slice(0, face.xmlFace.config.lastIndexOf('/') + 1);
+          parts.set(face.xmlFace.config, enc.encode(writeXml(face.layout, face.xmlFace.extras)));
+          const info = `${folder}watch_face_info.xml`;
+          if (title !== face.title && parts.has(info)) parts.set(info, enc.encode(retitle(dec.decode(parts.get(info)), title)));
+          for (const [i, im] of face.images.entries()) {
+            const name = `${folder}res/${pictureFile(imageName(i))}`;
+            if (im !== face.xmlFace.images[i] || !parts.has(name)) parts.set(name, await png(im.w, im.h, new Uint8Array(toRGBA(im).buffer)));
+          }
+        }
+        changed.set('com.huawei.watchface', await writeZip([...parts].map(([name, data]) => ({ name, data }))));
       } else changed.set('com.huawei.watchface', bin);
     }
     if (title !== face.title) {
-      const xml = dec.decode(files.get('description.xml'))
-        .replace(/<(title|title-cn)>[\s\S]*?<\/\1>/g, (_, tag) => `<${tag}>${xmlEscape(title)}</${tag}>`);
-      changed.set('description.xml', enc.encode(xml));
+      changed.set('description.xml', enc.encode(retitle(dec.decode(files.get('description.xml')), title)));
     }
     const needs = face.screen.aod?.minor;
     if (needs && readElements(face.layout, face.images, face.screen).some((e) => e.ambient > 0)) {
@@ -617,7 +775,7 @@
   // A black face with nothing on it, as a starting point without any template.
   async function newFace(title = 'My face', code = 'HWHD07') {
     const screen = SCREENS[code];
-    check(screen && !screen.xml && !screen.untested, 'new faces cannot be made for this screen yet');
+    check(screen && !screen.xml && !screen.untested, 'new faces cannot be made for this screen yet: open an existing face as a template');
     const fmt = screen.rgb565 ? RGB565 : ARGB8888;
     const black = (w, h) => {
       const raw = new Uint8Array(paddedSize(fmt, w, h));
@@ -635,8 +793,8 @@
 
   const HW = {
     RGB565, ARGB8888, SCREENS, FONTS, FONT_SETS, moveTo,
-    VALUES, readZip, writeZip, parseBin, buildBin, toRGBA, fromRGBA, patch, fields, readElements, openHwt, saveHwt, sha256,
-    newFace, makeLayer, makeContainer, addLayer, addWidget, removeAt, setPictures, references, compact, blankImage,
+    VALUES, readZip, writeZip, parseBin, buildBin, toRGBA, fromRGBA, patch, fields, readElements, openHwt, saveHwt, sha256, sha256Plain,
+    png, parseXml, writeXml, xmlDifference, newFace, makeLayer, makeContainer, addLayer, addWidget, removeAt, setPictures, references, compact, blankImage,
   };
   if (typeof module !== 'undefined') module.exports = HW;
   else window.HW = HW;

@@ -9,6 +9,7 @@
 <body>
 <header>
   <strong>Band Face Editor</strong>
+  <button id="galleryOpen" title="Make a face from a photo">Gallery face</button>
   <button id="open">Open .hwt</button>
   <select id="new" title="Start from a black face"><option value="">New…</option></select>
   <input id="title" placeholder="Face name" maxlength="40" disabled>
@@ -27,18 +28,59 @@
   <section id="stage">
     <canvas id="canvas"></canvas>
     <div id="empty">
-      <p><b>Drop a .hwt file here</b></p>
+      <button id="galleryBig" class="primary">Gallery face (your photo + clock)</button>
+      <p><b>Or drop a .hwt file here</b></p>
       <p>It becomes your starting template.</p>
-      <button id="openBig" class="primary">Choose file</button>
+      <button id="openBig">Choose file</button>
       <select id="newBig"><option value="">Or start from a blank face…</option></select>
     </div>
-    <div id="toast" hidden></div>
     <div id="help">Drag to move · Del removes · Shift-click for more · Arrows nudge (Shift = 10) · Scroll to pan · Ctrl+scroll to zoom · Space+drag to pan · Hold Ctrl while dragging to stop snapping</div>
   </section>
   <aside id="inspector"></aside>
 </main>
 <input id="file" type="file" accept=".hwt,.zip" hidden>
+<div id="gallery" hidden>
+  <div class="gBar"><strong>Gallery face</strong><span class="spacer"></span><button id="gClose">Back to editor</button></div>
+  <div class="gMain">
+    <div class="gStage"><canvas id="gView"></canvas><p id="gHint" class="note"></p></div>
+    <div class="gSide">
+      <div class="panel">
+        <h3>Picture</h3>
+        <button id="gChoose" class="primary">Choose picture</button>
+        <input id="gFile" type="file" accept="image/*" hidden>
+        <div class="slider"><span>Zoom</span><button id="gZoomOut" class="needsPhoto" aria-label="Zoom out" disabled>−</button><input id="gZoom" class="needsPhoto" type="range" min="1" max="5" step="0.01" value="1" aria-label="Picture zoom" disabled><button id="gZoomIn" class="needsPhoto" aria-label="Zoom in" disabled>+</button></div>
+        <div class="slider"><span>Left–right</span><input id="gPX" type="range" min="0" max="1000" aria-label="Picture left to right" disabled></div>
+        <div class="slider"><span>Up–down</span><input id="gPY" type="range" min="0" max="1000" aria-label="Picture up and down" disabled></div>
+      </div>
+      <div class="panel">
+        <h3>Clock, date and widget</h3>
+        <div class="slider"><span>Size</span><button id="gSmaller" aria-label="Smaller">−</button><input id="gSize" type="range" min="0.4" max="1" step="0.01" value="1" aria-label="Size of clock, date and widget"><button id="gBigger" aria-label="Bigger">+</button><output id="gSizeText">100%</output></div>
+        <div class="row"><button data-place="top">Top</button><button data-place="middle">Middle</button><button data-place="bottom">Bottom</button></div>
+        <div class="slider"><span>Left–right</span><input id="gX" type="range" min="0" aria-label="Clock left to right"></div>
+        <div class="slider"><span>Up–down</span><input id="gY" type="range" min="0" aria-label="Clock up and down"></div>
+        <label class="field"><span>Colour</span><input id="gColour" type="color" value="#ffffff"></label>
+        <div class="row">
+          <label class="field"><span>Font</span><select id="gFont"></select></label>
+          <label class="field"><span>Weight</span><select id="gWeight"><option value="300">Light</option><option value="400">Regular</option><option value="700" selected>Bold</option><option value="900">Black</option></select></label>
+        </div>
+        <button id="gFontLoad">Load a font file…</button>
+        <input id="gFontFile" type="file" accept=".ttf,.otf,.woff,.woff2" hidden>
+        <label class="field"><input id="gDate" type="checkbox" checked><span>Show date</span></label>
+        <label class="field"><input id="gStacked" type="checkbox"><span>Clock on two lines (can be bigger)</span></label>
+        <label class="field"><span>Under the clock</span><select id="gWidget"><option value="">Nothing</option><option value="9" selected>Battery</option><option value="0">Steps</option><option value="2">Heart rate</option><option value="1">Calories</option></select></label>
+      </div>
+      <div class="panel">
+        <label class="field"><span>For</span><select id="gDevice"></select></label>
+        <label class="field"><span>Name</span><input id="gName" maxlength="40" value="My photo"></label>
+        <button id="gExport" class="primary" disabled>Export .hwt</button>
+        <button id="gEdit" disabled>Fine-tune in the editor</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="toast" hidden></div>
 <script src="core.js"></script>
 <script src="editor.js"></script>
+<script src="gallery.js"></script>
 </body>
 </html>

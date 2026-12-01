@@ -283,6 +283,14 @@ function styleFor(family) {
   return styles.get(key);
 }
 const fontCss = (name) => (GENERIC.includes(name) ? name : `"${name.replace(/["\\]/g, '')}"`);
+// make a font file usable under its file name; returns that name
+async function addFontFile(file) {
+  const name = file.name.replace(/\.[^.]+$/, '').replace(/["\\]/g, '');
+  const font = new FontFace(name, await file.arrayBuffer(), { weight: '100 900' });
+  document.fonts.add(await font.load());
+  if (!fonts.includes(name)) fonts.push(name);
+  return name;
+}
 
 async function glyphs(labels, style) {
   const { w, h, weight, color, transparent, bg } = style;
@@ -787,11 +795,25 @@ function onHandle(p) {
   return near ? e : null;
 }
 
+const touches = new Map(); // fingers on the canvas: two of them pan and zoom
 canvas.addEventListener('pointerdown', (ev) => {
   if (!doc) return;
   document.activeElement?.blur();
   const p = pointer(ev);
   canvas.setPointerCapture(ev.pointerId);
+  if (ev.pointerType === 'touch') {
+    touches.set(ev.pointerId, p);
+    if (touches.size > 1) {
+      if (drag && drag.mode !== 'pinch') { // take back whatever the first finger had started
+        if (drag.base) { selection.clear(); drag.base.forEach((id) => selection.add(id)); }
+        if (drag.doc) { doc = drag.doc; els = read(doc.layout, doc.images); }
+        guides = [];
+      }
+      drag = { mode: 'pinch' };
+      refresh();
+      return;
+    }
+  }
   if (ev.button === 1 || spaceDown) { drag = { mode: 'pan', start: p, from: { ...view } }; return; }
   if (ev.button !== 0) return;
   const handle = onHandle(p);
@@ -812,6 +834,16 @@ canvas.addEventListener('pointerdown', (ev) => {
 canvas.addEventListener('pointermove', (ev) => {
   if (!doc) return;
   const p = pointer(ev);
+  if (drag?.mode === 'pinch') {
+    const before = touches.get(ev.pointerId), other = [...touches].find(([id]) => id !== ev.pointerId)?.[1];
+    if (!before) return;
+    touches.set(ev.pointerId, p);
+    if (!other) return;
+    const far = (a) => Math.max(1, Math.hypot(a.sx - other.sx, a.sy - other.sy));
+    view.x += (p.sx - before.sx) / 2; view.y += (p.sy - before.sy) / 2;
+    zoomAt(far(p) / far(before), (p.sx + other.sx) / 2, (p.sy + other.sy) / 2);
+    return;
+  }
   if (!drag) {
     hover = hit(p)?.id ?? null;
     canvas.style.cursor = spaceDown ? 'grab' : onHandle(p) ? 'nwse-resize' : 'default';
@@ -852,8 +884,9 @@ canvas.addEventListener('pointermove', (ev) => {
   render();
 });
 
-function endDrag() {
-  if (!drag) return;
+function endDrag(ev) {
+  touches.delete(ev.pointerId);
+  if (!drag || (drag.mode === 'pinch' && touches.size)) return;
   const { doc: before } = drag;
   drag = null; guides = [];
   if (before && before !== doc && !sameBytes(before.layout, doc.layout)) {
@@ -963,13 +996,7 @@ function digitPanel(family) {
       set('font')(v.trim());
     }, { placeholder: 'e.g. DejaVu Sans' })),
     filePick('Load a font file…', '.ttf,.otf,.woff,.woff2', async (file) => {
-      try {
-        const name = file.name.replace(/\.[^.]+$/, '').replace(/["\\]/g, '');
-        const font = new FontFace(name, await file.arrayBuffer(), { weight: '100 900' });
-        document.fonts.add(await font.load());
-        if (!fonts.includes(name)) fonts.push(name);
-        set('font')(name);
-      } catch (e) { toast('Could not load that font: ' + e.message, true); }
+      try { set('font')(await addFontFile(file)); } catch (e) { toast('Could not load that font: ' + e.message, true); }
     }),
     h('div', { className: 'row' },
       field('Weight', select(style.weight, [['300', 'Light'], ['400', 'Regular'], ['700', 'Bold'], ['900', 'Black']], set('weight'))),
@@ -1172,13 +1199,20 @@ addEventListener('drop', (e) => {
   e.preventDefault();
   const file = e.dataTransfer.files[0];
   if (!file) return;
-  if (file.type.startsWith('image/') && doc) {
+  if (file.type.startsWith('image/') && Gallery.isOpen()) Gallery.choose(file);
+  else if (file.type.startsWith('image/') && doc) {
     const bg = els.find((el) => el.name === 'Background');
     if (bg) pictureFromFile(bg.image, file);
   } else open(file);
 });
 addEventListener('keydown', (e) => {
   const key = e.key.toLowerCase(), cmd = e.ctrlKey || e.metaKey;
+  if (Gallery.isOpen()) { // the editor behind it must not react
+    if (cmd && key === 's') { e.preventDefault(); $('#gExport').click(); }
+    if (key === 'escape') Gallery.close();
+    else Gallery.key(e);
+    return;
+  }
   if (cmd && key === 's') { e.preventDefault(); exportFile(); return; }
   if (e.target.matches('input, select')) return;
   if (!doc) return;

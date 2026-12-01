@@ -8,3 +8,6 @@ tests/
 # scratch
 make_green_test.py
 __pycache__/
+lab/
+# the one-file build of the editor
+dist/
