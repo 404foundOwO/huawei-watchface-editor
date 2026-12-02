@@ -16,6 +16,10 @@ date on or off, choose battery, steps, heart rate or calories to show under the 
 want it, size it (one line or two) and export. Everything works with a mouse (drag, wheel, corner handle),
 touch (drag, pinch), the sliders, or the keyboard (arrows move the clock, `+` and `-` resize it).
 
+**Shadow** puts a soft or hard shadow behind the clock, date and number so they stand out on a busy photo. **Behind it**
+adds a gradient shadow (a soft dark oval) or a blur of the photo under the clock, with a strength slider. Both
+add to the file size, which the size preview shows. The main editor's digit pictures have a shadow choice too.
+
 **File size** sets how hard the photo is compressed: *Best picture*, *Balanced* (usual), *Smaller*, or redrawn in
 a few colours (*Flat colours*, *3 colours*). Each has a small preview with the size sent to the watch, and **Compare
 with original** shows the chosen one large, split by a line you can drag. Smooth pictures shrink a lot with any

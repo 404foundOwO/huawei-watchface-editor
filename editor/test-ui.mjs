@@ -96,6 +96,20 @@ try {
   await js(`selection.clear(); selection.add(els.find((e)=>e.source===52 && e.kind==='digit').id); refresh()`);
   await js(`(async()=>{ Object.assign(styleFor('week'), {color:'#ffcc00', w:80, h:30}); await restyle('week'); })()`);
   expect(await js(`sane() && doc.images[els.find((e)=>e.source===52).digits[0]].w === 80 && els.filter((e)=>e.kind==='digit' && e.source>=59).every((e)=>doc.images[e.digits[0]].w === 45)`), 'restyling weekday leaves time digits alone');
+  // shadows on generated pictures in the editor
+  {
+    const shadowPixels = `(()=>{ const e = els.find((x) => x.source === 52 && x.kind === 'digit'), m = doc.images[e.digits[0]], p = HW.toRGBA(m); let n = 0; for (let i = 0; i < p.length; i += 4) n += p[i + 3] > 20 && p[i + 3] < 235 && p[i] < 40 ? 1 : 0; return n; })()`;
+    await js(`selection.clear(); selection.add(els.find((e) => e.source === 52 && e.kind === 'digit').id); refresh()`);
+    const before = await js(shadowPixels);
+    for (const kind of ['soft', 'hard']) {
+      await js(`(async()=>{ Object.assign(styleFor('week'), { shadow: '${kind}', shadowColor: '#000000', color: '#ffffff' }); await restyle('week'); })()`);
+      expect(before === 0 && (await js(shadowPixels)) > 20 && await js('sane()'), `${kind} shadow on generated digits adds dark soft edges (${await js(shadowPixels)} pixels)`);
+    }
+    await js(`document.querySelector('#inspector select option[value="soft"]') !== null`);
+    expect(await js(`[...document.querySelectorAll('#inspector label')].some((l) => l.textContent.startsWith('Shadow'))`), 'the picture panel offers a shadow');
+    await js(`(async()=>{ Object.assign(styleFor('week'), { shadow: 'none' }); await restyle('week'); })()`);
+    expect(await js(shadowPixels) === 0, 'and can switch it off again');
+  }
   // changing a number's alignment leaves its box where it is
   await menu('Steps number');
   const held = await js(`(()=>{ const n = els.find((e) => e.kind === 'number'); selection.clear(); selection.add(n.id); refresh(); return [n.x, n.y, n.align]; })()`);
@@ -296,6 +310,45 @@ try {
   expect(await js(`Gallery.opt.quality === 'balanced' && document.querySelector('#cName').textContent.startsWith('Balanced')`), 'settings can be switched while comparing');
   await key('Escape', 'Escape', 0, 27);
   expect(await js(`document.querySelector('#compare').hidden && Gallery.isOpen()`), 'Escape closes the comparison only');
+  // shadows and a shadow or blur behind the clock
+  const choose = async (id, value) => { await js(`(()=>{ const e = document.querySelector('${id}'); e.value = '${value}'; e.dispatchEvent(new Event(e.type === 'range' ? 'input' : 'change')); })()`); await js('Gallery.ready()'); await sleep(450); };
+  const face = () => js(`(async()=>{ dirty = false; await Gallery.create(); const o = await HW.openHwt(await buildFile()), list = HW.readElements(o.layout, o.images, o.screen);
+    const d = Gallery.arrange(), dark = (m) => { const p = HW.toRGBA(m); let n = 0; for (let i = 0; i < p.length; i += 4) n += p[i + 3] > 20 && p[i + 3] < 235 && p[i] < 40 ? 1 : 0; return n; };
+    const bg = list.find((e) => e.name === 'Background'), px = HW.toRGBA(o.images[bg.image]), b = d.box, inside = [], outside = [];
+    for (let y = 0; y < 368; y += 3) for (let x = 0; x < 194; x += 3) { const v = px[(y * 194 + x) * 4] + px[(y * 194 + x) * 4 + 1] + px[(y * 194 + x) * 4 + 2]; (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h ? inside : outside).push(v); }
+    const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length;
+    const digits = list.filter((e) => e.kind === 'digit');
+    return { bleed: d.bleed, box: b, darkEdges: o.images.reduce((n, m) => n + (m.fmt === HW.ARGB8888 && m.w > 1 ? dark(m) : 0), 0), inside: mean(inside), outside: mean(outside),
+      onScreen: list.every((e) => e.kind === 'widget' || (e.x >= 0 && e.y >= 0 && e.x + e.w <= HW.SCREENS[o.screen.code].w && e.y + e.h <= HW.SCREENS[o.screen.code].h)), aligned: digits.every((e) => d.items.some((i) => i.source === e.source && e.x === i.x - i.bleed && e.y === i.y - i.bleed)) }; })()`);
+  await choose('#gDevice', 'HWHD07'); await choose('#gWidget', '9');
+  await js(`document.querySelector('[data-place="middle"]').click()`); await choose('#gSize', '1');
+  const plain = await face();
+  expect(plain.bleed === 0 && plain.darkEdges === 0, 'no shadow: pictures have no margin');
+  await choose('#gShadow', 'soft'); const soft = await face();
+  expect(soft.bleed > 0 && soft.darkEdges > 100 && soft.box.w === plain.box.w && soft.onScreen && soft.aligned, `soft shadow: ${soft.darkEdges} shadow pixels, margin ${soft.bleed}, clock keeps its width (${plain.box.w} to ${soft.box.w}), pictures sit under their letters`);
+  await choose('#gShadow', 'hard'); const hard = await face();
+  expect(hard.bleed > 0 && hard.darkEdges > 100 && hard.onScreen && hard.aligned, 'hard shadow');
+  await js(`document.querySelector('[data-place="top"]').click()`); const top = await face();
+  expect(top.onScreen && top.box.y >= top.bleed, 'with a shadow, pictures stay on the screen at the top');
+  await js(`document.querySelector('[data-place="bottom"]').click()`); const low = await face();
+  expect(low.onScreen, 'and at the bottom'); await js(`document.querySelector('[data-place="middle"]').click()`);
+  await choose('#gShadow', 'none');
+  expect(await js(`document.querySelector('#gStrength').disabled`), 'strength is off while nothing is behind the clock');
+  await choose('#gBackdrop', 'dim'); const dim = await face();
+  expect(!(await js(`document.querySelector('#gStrength').disabled`)) && dim.inside < plain.inside * 0.8 && Math.abs(dim.outside - plain.outside) < plain.outside * 0.12, `gradient shadow darkens the clock area (${Math.round(plain.inside)} to ${Math.round(dim.inside)}) and leaves the far parts`);
+  await choose('#gStrength', '100'); const strong = await face();
+  expect(strong.inside < dim.inside, 'a stronger setting is darker');
+  await choose('#gBackdrop', 'blur'); await choose('#gStrength', '60');
+  const blurred = await face();
+  expect(blurred.onScreen && blurred.inside > 0, 'blur behind the clock exports');
+  await shot('gallery-10-blur');
+  const deviceCodes = await js(`[...document.querySelector('#gDevice').options].map((o) => o.value)`);
+  for (const code of deviceCodes) for (const [shadow, backdrop] of [['soft', 'dim'], ['hard', 'blur']]) {
+    await choose('#gDevice', code); await choose('#gShadow', shadow); await choose('#gBackdrop', backdrop);
+    const f = await face();
+    expect(f.onScreen && f.aligned, `${code}: ${shadow} shadow with ${backdrop} behind the clock stays on screen`);
+  }
+  await choose('#gDevice', 'HWHD07'); await choose('#gShadow', 'none'); await choose('#gBackdrop', 'none'); await js(`document.querySelector('[data-place="middle"]').click()`);
   const inside = `(()=>{ const d = HW.SCREENS[Gallery.opt.code]; return Gallery.arrange().items.every((i) => i.x >= 0 && i.y >= 0 && i.x + i.w <= d.w && i.y + i.h <= d.h); })()`;
   const codes = await js(`[...document.querySelector('#gDevice').options].map((o) => o.value)`);
   for (const code of codes) for (const [size, stacked] of [['0.4', false], ['3', false], ['3', true]]) {

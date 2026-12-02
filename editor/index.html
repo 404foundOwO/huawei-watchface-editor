@@ -67,6 +67,9 @@
         <input id="gFontFile" type="file" accept=".ttf,.otf,.woff,.woff2" hidden>
         <label class="field"><input id="gDate" type="checkbox" checked><span>Show date</span></label>
         <label class="field"><input id="gStacked" type="checkbox"><span>Clock on two lines (can be bigger)</span></label>
+        <label class="field"><span>Shadow</span><select id="gShadow"><option value="none">None</option><option value="soft">Soft</option><option value="hard">Hard</option></select></label>
+        <label class="field"><span>Behind it</span><select id="gBackdrop"><option value="none">Nothing</option><option value="dim">Gradient shadow</option><option value="blur">Blur</option></select></label>
+        <div class="slider"><span>Strength</span><input id="gStrength" type="range" min="0" max="100" value="60" aria-label="Strength of the shadow or blur behind the clock" disabled></div>
         <label class="field"><span>Under the clock</span><select id="gWidget"><option value="">Nothing</option><option value="9" selected>Battery</option><option value="0">Steps</option><option value="2">Heart rate</option><option value="1">Calories</option></select></label>
       </div>
       <div class="panel">

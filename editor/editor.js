@@ -279,7 +279,7 @@ function styleFor(family) {
     const sizes = Object.fromEntries(Object.entries(base).map(([k, v]) => [k, v.map((n) => Math.round(n * scale()))]));
     const im = existing && doc.images[existing.digits[0]];
     const [w, h] = im ? [im.w, im.h] : sizes[family] || [Math.round(20 * scale()), Math.round(32 * scale())];
-    styles.set(key, { font: 'sans-serif', weight: '700', color: aod ? '#a0a0a0' : '#ffffff', transparent: true, bg: '#000000', w, h });
+    styles.set(key, { font: 'sans-serif', weight: '700', color: aod ? '#a0a0a0' : '#ffffff', transparent: true, bg: '#000000', shadow: 'none', shadowColor: '#000000', w, h });
   }
   return styles.get(key);
 }
@@ -293,8 +293,31 @@ async function addFontFile(file) {
   return name;
 }
 
+// Shadows for generated pictures: "soft" fades out, "hard" is a plain offset copy. Sizes follow the picture's height.
+function shadowFor(kind, height) {
+  if (kind !== 'soft' && kind !== 'hard') return null;
+  return kind === 'soft'
+    ? { blur: Math.max(2, Math.round(height * 0.07)), dx: Math.max(1, Math.round(height * 0.02)), dy: Math.max(1, Math.round(height * 0.04)), opacity: 0.8 }
+    : { blur: 0, dx: Math.max(1, Math.round(height * 0.03)), dy: Math.max(1, Math.round(height * 0.05)), opacity: 0.9 };
+}
+// how far a shadow reaches beyond the letters, in pixels
+const shadowReach = (s) => (s ? Math.ceil(s.blur * 1.5) + Math.max(s.dx, s.dy) : 0);
+const FAR = 5000; // a shadow is drawn alone by drawing the shape far away and offsetting only the shadow back
+function withShadow(g, shadow, color, draw) {
+  if (shadow) {
+    const [r, gr, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+    g.save();
+    g.shadowColor = `rgba(${r},${gr},${b},${shadow.opacity})`;
+    g.shadowBlur = shadow.blur; g.shadowOffsetX = shadow.dx + FAR; g.shadowOffsetY = shadow.dy;
+    g.translate(-FAR, 0); draw(); // the shape itself lands off the picture; only its shadow comes back
+    g.restore();
+  }
+  draw();
+}
+
 async function glyphs(labels, style) {
   const { w, h, weight, color, transparent, bg } = style;
+  const shadow = shadowFor(style.shadow, h), pad = shadowReach(shadow);
   const spec = (size) => `${weight} ${size}px ${fontCss(style.font)}`;
   await document.fonts.load(spec(100), labels.join(''));
   const c = document.createElement('canvas');
@@ -305,7 +328,7 @@ async function glyphs(labels, style) {
   const wide = Math.max(...m.map((t) => t.actualBoundingBoxLeft + t.actualBoundingBoxRight));
   const up = Math.max(...m.map((t) => t.actualBoundingBoxAscent));
   const down = Math.max(...m.map((t) => t.actualBoundingBoxDescent));
-  const scale = Math.min(w / wide, h / (up + down));
+  const scale = Math.min((w - 2 * pad) / wide, (h - 2 * pad) / (up + down));
   return labels.map((label) => {
     g.clearRect(0, 0, w, h);
     if (!transparent) { g.fillStyle = bg; g.fillRect(0, 0, w, h); }
@@ -313,7 +336,7 @@ async function glyphs(labels, style) {
     g.fillStyle = color;
     const t = g.measureText(label);
     const x = (w - t.actualBoundingBoxLeft - t.actualBoundingBoxRight) / 2 + t.actualBoundingBoxLeft;
-    g.fillText(label, x, (h - (up + down) * scale) / 2 + up * scale);
+    withShadow(g, shadow, style.shadowColor, () => g.fillText(label, x, (h - (up + down) * scale) / 2 + up * scale));
     return HW.fromRGBA(HW.ARGB8888, w, h, g.getImageData(0, 0, w, h).data);
   });
 }
@@ -1021,6 +1044,9 @@ function digitPanel(family) {
     h('div', { className: 'row' },
       field('W', input('number', style.w, size('w', Math.round(SW / 2)), { min: 4, max: Math.round(SW / 2) })),
       field('H', input('number', style.h, size('h', Math.round(SH / 2)), { min: 4, max: Math.round(SH / 2) }))),
+    h('div', { className: 'row' },
+      field('Shadow', select(style.shadow, [['none', 'None'], ['soft', 'Soft'], ['hard', 'Hard']], set('shadow'))),
+      field('Colour', input('color', style.shadowColor, set('shadowColor'), { disabled: style.shadow === 'none' }))),
     h('div', { className: 'row' },
       field('Transparent', check),
       field('Behind', input('color', style.bg, set('bg'), { disabled: style.transparent }))),

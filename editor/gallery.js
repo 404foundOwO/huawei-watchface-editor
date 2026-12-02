@@ -7,7 +7,7 @@ const Gallery = (() => {
   const NAMES = { 'sans-serif': 'Sans', serif: 'Serif', monospace: 'Mono', cursive: 'Handwriting', 'system-ui': 'System' };
   const PLACES = { 0: 5, 1: 4, 2: 3, 9: 3 }, TAP = { 0: 10, 2: 11, 9: 17 };
   // place: 'top', 'middle', 'bottom' or '' once moved by hand; then cx, cy (the block's centre, 0 to 1) count
-  const opt = { code: 'HWHD07', font: 'sans-serif', weight: '700', color: '#ffffff', date: true, stacked: false, widget: '9', size: 1, place: 'middle', cx: 0.5, cy: 0.5, quality: 'balanced' };
+  const opt = { code: 'HWHD07', font: 'sans-serif', weight: '700', color: '#ffffff', date: true, stacked: false, widget: '9', size: 1, place: 'middle', cx: 0.5, cy: 0.5, quality: 'balanced', shadow: 'none', backdrop: 'none', strength: 0.6 };
   const SMALLEST = 0.4;
   // How hard the photo is compressed. Dithering hides colour steps but its speckle hardly packs at all; the last
   // two redraw the photo in a few colours, the only thing that shrinks a very detailed one a lot.
@@ -42,6 +42,51 @@ const Gallery = (() => {
     const f = framing();
     g.imageSmoothingQuality = 'high';
     g.drawImage(photo, f.cx - f.vw / 2, f.cy - f.vh / 2, f.vw, f.vh, 0, 0, w, h);
+    behindClock(g);
+  }
+  // Behind the clock: a soft dark patch (gradient shadow) or a blurred patch of the photo, fading out at its edges.
+  function behindClock(g) {
+    if (opt.backdrop === 'none' || !art) return;
+    const { w, h } = dims(), { box, bleed } = arrange(), k = grow(), s = opt.strength, feather = Math.round((opt.backdrop === 'dim' ? 30 : 20) * k);
+    const x0 = Math.max(0, box.x - bleed - feather), y0 = Math.max(0, box.y - bleed - feather);
+    const x1 = Math.min(w, box.x + box.w + bleed + feather), y1 = Math.min(h, box.y + box.h + bleed + feather), pw = x1 - x0, ph = y1 - y0;
+    if (pw < 4 || ph < 4) return;
+    const patch = document.createElement('canvas');
+    patch.width = pw; patch.height = ph;
+    const p = patch.getContext('2d');
+    if (opt.backdrop === 'blur') { // shrink, then stretch back: a cheap blur that works in every browser
+      let from = g.canvas, fw = pw, fh = ph, sx = x0, sy = y0, sw_ = pw, sh_ = ph;
+      for (let i = 0, steps = 2 + Math.round(2 * s); i < steps; i++) { // halve it again and again: 4 to 16 times smaller
+        const t = document.createElement('canvas');
+        t.width = Math.max(2, Math.round(fw / 2)); t.height = Math.max(2, Math.round(fh / 2));
+        const tg = t.getContext('2d'); tg.imageSmoothingQuality = 'high';
+        tg.drawImage(from, sx, sy, sw_, sh_, 0, 0, t.width, t.height);
+        from = t; fw = t.width; fh = t.height; sx = sy = 0; sw_ = fw; sh_ = fh;
+      }
+      p.imageSmoothingQuality = 'high';
+      p.drawImage(from, 0, 0, fw, fh, 0, 0, pw, ph);
+      p.fillStyle = `rgba(0,0,0,${0.25 * s})`; p.fillRect(0, 0, pw, ph); // a little dark too, so letters stand out
+    } else { // an oval, darkest in the middle and fading evenly to nothing
+      const rx = pw / 2, ry = ph / 2, cover = Math.min(1, ((box.w / 2 + bleed) / rx) * 0.9);
+      p.save();
+      p.translate(rx, ry); p.scale(1, ry / rx);
+      const gradient = p.createRadialGradient(0, 0, 0, 0, 0, rx);
+      gradient.addColorStop(0, `rgba(0,0,0,${0.85 * s})`); gradient.addColorStop(cover * 0.7, `rgba(0,0,0,${0.7 * s})`);
+      gradient.addColorStop(1, 'rgba(0,0,0,0)');
+      p.fillStyle = gradient; p.fillRect(-rx, -rx, 2 * rx, 2 * rx * (rx / ry) * (ry / rx));
+      p.restore();
+      g.drawImage(patch, x0, y0);
+      return;
+    }
+    // the edge fades: keep only a blurred rectangle of the patch
+    const mask = document.createElement('canvas');
+    mask.width = pw; mask.height = ph;
+    const m = mask.getContext('2d');
+    m.shadowColor = '#000'; m.shadowBlur = feather; m.shadowOffsetX = FAR;
+    m.fillRect(feather * 0.8 - FAR, feather * 0.8, pw - feather * 1.6, ph - feather * 1.6);
+    p.globalCompositeOperation = 'destination-in';
+    p.drawImage(mask, 0, 0);
+    g.drawImage(patch, x0, y0);
   }
   // the cropped photo in the face's own picture format, as this setting stores it
   function background(quality = opt.quality) {
@@ -56,7 +101,7 @@ const Gallery = (() => {
   }
   // everything the stored photo depends on, apart from the setting
   let photoNumber = 0;
-  const photoKey = () => [photoNumber, opt.code, crop.zoom, crop.x, crop.y].join();
+  const photoKey = () => [photoNumber, opt.code, crop.zoom, crop.x, crop.y, opt.backdrop, opt.strength, opt.backdrop !== 'none' && art ? Object.values(arrange().box).join('.') + arrange().bleed : ''].join();
   const stored = (quality) => (cache.key === photoKey() ? cache.images[quality] : undefined);
   // About how big the file for the watch will be: the photo, its small preview, and each lettering picture.
   function estimate(image, face, layout) {
@@ -103,8 +148,8 @@ const Gallery = (() => {
   // ---------- lettering ----------
   // Pictures of these labels, all at one size, as large as fits maxW x maxH.
   // All pictures are equally wide, so align says which side narrow labels stick to.
-  async function lettering(labels, maxW, maxH, align) {
-    const { font, weight, color } = opt;
+  async function lettering(labels, maxW, maxH, align, slim = false) {
+    const { font, weight, color } = opt; // the shadow's colour is black
     const spec = (size) => `${weight} ${size}px ${fontCss(font)}`;
     await document.fonts.load(spec(100), labels.join(''));
     const c = document.createElement('canvas');
@@ -114,36 +159,54 @@ const Gallery = (() => {
     const wide = Math.max(...m.map((t) => t.actualBoundingBoxLeft + t.actualBoundingBoxRight));
     const up = Math.max(...m.map((t) => t.actualBoundingBoxAscent)), down = Math.max(...m.map((t) => t.actualBoundingBoxDescent));
     const k = Math.min(maxW / wide, maxH / (up + down));
-    c.width = Math.ceil(wide * k) + 2; c.height = Math.ceil((up + down) * k) + 2;
+    // The picture grows by "bleed" on every side to hold the shadow; the layout ignores that margin, so letters keep their spacing.
+    // (a slim shadow is a plain 1 pixel copy: the band spaces number digits by their picture width, so wide margins would spread them)
+    const shadow = slim ? (opt.shadow === 'none' ? null : { blur: 0, dx: 1, dy: 1, opacity: 0.85 }) : shadowFor(opt.shadow, maxH), bleed = shadowReach(shadow);
+    const inner = { w: Math.ceil(wide * k) + 2, h: Math.ceil((up + down) * k) + 2 };
+    c.width = inner.w + 2 * bleed; c.height = inner.h + 2 * bleed;
     return labels.map((label) => {
       g.clearRect(0, 0, c.width, c.height);
       g.font = spec(100 * k); g.fillStyle = color;
       const t = g.measureText(label);
-      const spare = c.width - t.actualBoundingBoxLeft - t.actualBoundingBoxRight;
+      const spare = inner.w - t.actualBoundingBoxLeft - t.actualBoundingBoxRight;
       const left = align === 'left' ? 1 : align === 'right' ? spare - 1 : spare / 2;
-      g.fillText(label, left + t.actualBoundingBoxLeft, 1 + up * k);
-      return HW.fromRGBA(HW.ARGB8888, c.width, c.height, g.getImageData(0, 0, c.width, c.height).data);
+      withShadow(g, shadow, '#000000', () => g.fillText(label, bleed + left + t.actualBoundingBoxLeft, bleed + 1 + up * k));
+      return Object.assign(HW.fromRGBA(HW.ARGB8888, c.width, c.height, steps(g.getImageData(0, 0, c.width, c.height).data, shadow)), { bleed });
     });
   }
-  // cut a colon to its dots and put them at the middle of the digits' height
+  // A shadow fades through hundreds of shades, which pack badly; a few steps look the same on the band and take far less room.
+  function steps(rgba, shadow) {
+    if (!shadow) return rgba;
+    const out = Uint8ClampedArray.from(rgba), levels = 7;
+    for (let i = 0; i < out.length; i += 4) {
+      if (!out[i + 3]) continue;
+      for (let c = 0; c < 4; c++) out[i + c] = Math.round((out[i + c] * levels) / 255) * (255 / levels);
+    }
+    return out;
+  }
+  // cut a colon to its dots and put them at the middle of the digits' height; its shadow margin (bleed) stays around them
   function narrow(im, margin) {
-    const px = HW.toRGBA(im);
+    const px = HW.toRGBA(im), b = im.bleed || 0;
     let x0 = im.w, x1 = -1, y0 = im.h, y1 = -1;
-    for (let y = 0; y < im.h; y++) for (let x = 0; x < im.w; x++) if (px[(y * im.w + x) * 4 + 3] > 40) {
+    for (let y = 0; y < im.h; y++) for (let x = 0; x < im.w; x++) if (px[(y * im.w + x) * 4 + 3] > 120) { // the dots themselves, not their shadow
       x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
     }
     if (x1 < 0) return im;
-    const w = x1 - x0 + 1 + 2 * margin, cut = new Uint8ClampedArray(w * im.h * 4), top = Math.round((im.h - (y1 - y0 + 1)) / 2);
-    for (let y = y0; y <= y1; y++) {
-      const from = (y * im.w + x0) * 4;
-      cut.set(px.subarray(from, from + (x1 - x0 + 1) * 4), ((top + y - y0) * w + margin) * 4);
+    const innerH = im.h - 2 * b, w = x1 - x0 + 1 + 2 * margin + 2 * b, cut = new Uint8ClampedArray(w * im.h * 4), top = Math.round((innerH - (y1 - y0 + 1)) / 2);
+    for (let sy = Math.max(0, y0 - b); sy <= Math.min(im.h - 1, y1 + b); sy++) {
+      for (let sx = Math.max(0, x0 - b); sx <= Math.min(im.w - 1, x1 + b); sx++) {
+        const dx = sx - x0 + margin + b, dy = sy - y0 + top + b;
+        if (dx < 0 || dx >= w || dy < 0 || dy >= im.h) continue;
+        cut.set(px.subarray((sy * im.w + sx) * 4, (sy * im.w + sx) * 4 + 4), (dy * w + dx) * 4);
+      }
     }
-    return HW.fromRGBA(HW.ARGB8888, w, im.h, cut);
+    return Object.assign(HW.fromRGBA(HW.ARGB8888, w, im.h, cut), { bleed: b });
   }
   function icon(value, d) {
-    const c = document.createElement('canvas');
-    c.width = c.height = d;
-    const g = c.getContext('2d', { willReadFrequently: true });
+    const shadow = shadowFor(opt.shadow, d), bleed = shadowReach(shadow);
+    const shape = document.createElement('canvas');
+    shape.width = shape.height = d;
+    const g = shape.getContext('2d', { willReadFrequently: true });
     g.scale(d / 24, d / 24);
     g.fillStyle = g.strokeStyle = opt.color;
     g.beginPath();
@@ -160,7 +223,11 @@ const Gallery = (() => {
       g.moveTo(13, 1); g.bezierCurveTo(14, 8, 21, 9, 20, 16); g.bezierCurveTo(19, 25, 5, 25, 4, 16);
       g.bezierCurveTo(4, 11, 8, 10, 9, 6); g.bezierCurveTo(11, 8, 11, 10, 12, 11); g.bezierCurveTo(14, 8, 14, 5, 13, 1); g.fill();
     }
-    return HW.fromRGBA(HW.ARGB8888, d, d, g.getImageData(0, 0, d, d).data);
+    const c = document.createElement('canvas');
+    c.width = c.height = d + 2 * bleed;
+    const out = c.getContext('2d', { willReadFrequently: true });
+    withShadow(out, shadow, '#000000', () => out.drawImage(shape, bleed, bleed));
+    return Object.assign(HW.fromRGBA(HW.ARGB8888, c.width, c.height, steps(out.getImageData(0, 0, c.width, c.height).data, shadow)), { bleed });
   }
   // All the pictures for one size k, with the choices they were made for.
   async function pictures(k) {
@@ -171,12 +238,12 @@ const Gallery = (() => {
     if (withDate) {
       set.week = await lettering(WEEK, size(50), size(18), 'right');
       // the two date digits lean towards each other; same height as the weekday
-      const date = (align) => lettering([...'0123456789'], size(40), Math.max(1, set.week[0].h - 2), align);
+      const week = set.week[0], date = (align) => lettering([...'0123456789'], size(40), Math.max(1, week.h - 2 * week.bleed - 2), align);
       set.tens = (await date('right')).slice(0, 4);
       set.ones = await date('left');
     }
     if (widget !== '') {
-      set.number = await lettering([...'0123456789'], size(17), size(24));
+      set.number = await lettering([...'0123456789'], size(17), size(24), undefined, true);
       set.icon = icon(Number(widget), size(22));
     }
     return set;
@@ -187,7 +254,8 @@ const Gallery = (() => {
     // how many times bigger the block could be: clear of a band's rounded corners, inside a round screen's circle
     const spare = (set) => {
       const { box: b, items } = arrange(set);
-      if (!round) return Math.min(w / b.w, (0.93 * h) / b.h);
+      const { bleed } = arrange(set);
+      if (!round) return Math.min((w - 2 * bleed) / b.w, (0.93 * h - 2 * bleed) / b.h);
       const far = Math.max(...items.flatMap((i) => [i.x, i.x + i.w].flatMap((x) => [i.y, i.y + i.h].map((y) => Math.hypot(x - b.x - b.w / 2, y - b.y - b.h / 2)))));
       return (0.97 * Math.min(w, h)) / 2 / far;
     };
@@ -201,8 +269,10 @@ const Gallery = (() => {
   // Every element with its place on the screen, and the box around the whole block.
   function arrange(set = art) {
     const gap = (n) => Math.round(n * set.k), { w: sw, h: sh, round } = dims(), rows = [];
-    const digit = (source, list) => ({ kind: 'digit', source, list, w: list[0].w, h: list[0].h });
-    const still = (im) => ({ kind: 'image', list: [im], w: im.w, h: im.h });
+    // sizes are of the letters themselves; a picture's shadow margin (bleed) sticks out around that
+    const sized = (im) => { const b = im.bleed || 0; return { w: im.w - 2 * b, h: im.h - 2 * b, bleed: b }; };
+    const digit = (source, list) => ({ kind: 'digit', source, list, ...sized(list[0]) });
+    const still = (im) => ({ kind: 'image', list: [im], ...sized(im) });
     if (set.week) rows.push({ gap: 0, items: [digit(52, set.week), { w: gap(5) }, digit(70, set.tens), { w: gap(1) }, digit(71, set.ones)] });
     const t = set.time, hours = [digit(59, t.slice(0, 3)), digit(60, t)], minutes = [digit(61, t.slice(0, 6)), digit(62, t)];
     if (set.stacked) rows.push({ gap: gap(8), items: hours }, { gap: gap(6), items: minutes });
@@ -210,16 +280,17 @@ const Gallery = (() => {
     if (set.number) {
       const source = Number(set.widget), places = PLACES[source];
       rows.push({ gap: gap(12), items: [still(set.icon)] });
-      rows.push({ gap: gap(4), items: [{ kind: 'number', source, list: set.number, w: places * set.number[0].w, h: set.number[0].h, widget: true }] });
+      rows.push({ gap: gap(4), items: [{ kind: 'number', source, list: set.number, w: places * set.number[0].w, h: set.number[0].h, bleed: 0, widget: true }] });
     }
     rows[0].gap = 0;
     for (const r of rows) { r.w = r.items.reduce((n, i) => n + i.w, 0); r.h = Math.max(...r.items.map((i) => i.h || 0)); }
     const bw = Math.max(...rows.map((r) => r.w)), bh = rows.reduce((n, r) => n + r.gap + r.h, 0);
+    const bleed = Math.max(...rows.flatMap((r) => r.items.map((i) => i.bleed || 0)));
     // top and bottom keep a margin (wider on round screens) as long as the block leaves room for it
     const margin = Math.min(Math.round(sh * (round ? 0.12 : 0.05)), Math.max(0, Math.floor((sh - bh) / 2)));
-    const x = clamp(Math.round((opt.place ? 0.5 : opt.cx) * sw - bw / 2), 0, sw - bw);
+    const x = clamp(Math.round((opt.place ? 0.5 : opt.cx) * sw - bw / 2), bleed, sw - bw - bleed);
     const wanted = { top: margin, middle: Math.round((sh - bh) / 2), bottom: sh - bh - margin }[opt.place];
-    const y = clamp(wanted ?? Math.round(opt.cy * sh - bh / 2), 0, sh - bh);
+    const y = clamp(wanted ?? Math.round(opt.cy * sh - bh / 2), bleed, sh - bh - bleed);
     const items = [];
     let top = y;
     for (const r of rows) {
@@ -228,7 +299,7 @@ const Gallery = (() => {
       for (const i of r.items) { if (i.kind) items.push({ ...i, x: left, y: top }); left += i.w; }
       top += r.h;
     }
-    return { items, box: { x, y, w: bw, h: bh }, freeX: Math.max(0, sw - bw), freeY: Math.max(0, sh - bh) };
+    return { items, box: { x, y, w: bw, h: bh }, bleed, freeX: Math.max(bleed, sw - bw - bleed), freeY: Math.max(bleed, sh - bh - bleed) };
   }
 
   // ---------- moving and sizing ----------
@@ -236,7 +307,7 @@ const Gallery = (() => {
   function moveBlock(x, y) {
     if (!art) return;
     const { w, h } = dims(), a = arrange();
-    x = clamp(x, 0, a.freeX); y = clamp(y, 0, a.freeY);
+    x = clamp(x, a.bleed, a.freeX); y = clamp(y, a.bleed, a.freeY);
     if (Math.abs(x + a.box.w / 2 - w / 2) < 4) x = w / 2 - a.box.w / 2; // stick to the middle when close to it
     opt.place = '';
     opt.cx = (x + a.box.w / 2) / w; opt.cy = (y + a.box.h / 2) / h;
@@ -269,8 +340,8 @@ const Gallery = (() => {
   function compose(g, layout, bg) {
     if (bg) g.drawImage(picture(bg), 0, 0); else drawPhoto(g);
     for (const i of layout.items) {
-      if (i.kind === 'image') g.drawImage(picture(i.list[0]), i.x, i.y);
-      else if (i.kind === 'digit') g.drawImage(picture(i.list[pictureNumber(i.source)] ?? i.list[0]), i.x, i.y);
+      if (i.kind === 'image') g.drawImage(picture(i.list[0]), i.x - i.bleed, i.y - i.bleed);
+      else if (i.kind === 'digit') g.drawImage(picture(i.list[pictureNumber(i.source)] ?? i.list[0]), i.x - i.bleed, i.y - i.bleed);
       else {
         const chars = [...String(sample(i.source)).replace(/\D/g, '')].slice(0, PLACES[i.source]), cell = i.list[0].w;
         let left = i.x + Math.round((i.w - chars.length * cell) / 2);
@@ -280,14 +351,14 @@ const Gallery = (() => {
   }
   const showSize = (size) => { $('#gSizeText').textContent = `${Math.round(size * 100)}%`; };
   // set a slider from the face, greyed out when there is nowhere to move
-  function slider(id, value, max) {
+  function slider(id, value, max, min = 0) {
     const e = $(id);
-    e.disabled = !(max > 0.5);
-    e.max = Math.max(1, max); e.value = value;
+    e.disabled = !(max - min > 0.5);
+    e.min = min; e.max = Math.max(min + 1, max); e.value = value;
   }
   function sliders(layout) {
-    slider('#gX', layout.box.x, layout.freeX);
-    slider('#gY', layout.box.y, layout.freeY);
+    slider('#gX', layout.box.x, layout.freeX, layout.bleed);
+    slider('#gY', layout.box.y, layout.freeY, layout.bleed);
     const f = photo && framing(), across = f ? photo.width - f.vw : 0, down = f ? photo.height - f.vh : 0;
     slider('#gPX', across > 0.5 ? ((f.cx - f.vw / 2) / across) * 1000 : 500, across > 0.5 ? 1000 : 0);
     slider('#gPY', down > 0.5 ? ((f.cy - f.vh / 2) / down) * 1000 : 500, down > 0.5 ? 1000 : 0);
@@ -404,7 +475,7 @@ const Gallery = (() => {
     const ambient = hasScreenAod ? 0 : undefined;
     const { items } = arrange();
     const spec = (i) => {
-      const at = { kind: i.kind, x: i.x, y: i.y, ambient };
+      const at = { kind: i.kind, x: i.x - (i.bleed || 0), y: i.y - (i.bleed || 0), ambient };
       if (i.kind === 'image') return { ...at, image: ref(i.list[0]) };
       if (i.kind === 'digit') return { ...at, source: i.source, digits: i.list.map(ref) };
       // the "no value" picture is left empty: a Band 8 also draws it in its top left corner
@@ -494,6 +565,9 @@ const Gallery = (() => {
   new ResizeObserver(showCompare).observe(cView);
   $('#gBlank').onchange = (e) => { blankPreview = e.target.checked; for (const tile of Object.values(tiles)) tile.size.textContent = '…'; draw(); };
   $('#gDate').onchange = (e) => { opt.date = e.target.checked; rebuild(); };
+  $('#gShadow').onchange = (e) => { opt.shadow = e.target.value; rebuild(); };
+  $('#gBackdrop').onchange = (e) => { opt.backdrop = e.target.value; $('#gStrength').disabled = opt.backdrop === 'none'; draw(); };
+  $('#gStrength').oninput = (e) => { opt.strength = Number(e.target.value) / 100; draw(); };
   $('#gStacked').onchange = (e) => { opt.stacked = e.target.checked; rebuild(); };
   $('#gFontLoad').onclick = () => $('#gFontFile').click();
   $('#gFontFile').onchange = async (e) => {
